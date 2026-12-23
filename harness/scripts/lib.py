@@ -38,6 +38,9 @@ STATE_FILE = HARNESS_DIR / "state.json"
 HALT_FILE = HARNESS_DIR / "halt.lock"
 
 HARNESS_DIR.mkdir(parents=True, exist_ok=True)
+# Keeps logs and state out of the target repo's commits without editing its own .gitignore.
+if not (HARNESS_DIR / ".gitignore").exists():
+    (HARNESS_DIR / ".gitignore").write_text("*\n", encoding="utf-8")
 if not STATE_FILE.exists():
     STATE_FILE.write_text(json.dumps({"daily_cycles": 0, "daily_claude_calls": 0, "date": ""}), encoding="utf-8")
 
@@ -62,6 +65,45 @@ def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
         if resolved.lower().endswith((".cmd", ".bat")):
             cmd = ["cmd.exe", "/c", *cmd]
     return subprocess.run(cmd, **kwargs)
+
+
+def sync_main() -> str:
+    """Bring local main up to origin/main. Returns "" on success, else why not.
+    Refuses on a dirty tree, so it never touches someone's uncommitted work."""
+    if run(["git", "status", "--porcelain"]).stdout.strip():
+        return "working copy has uncommitted changes"
+    for cmd in (["git", "fetch", "origin", "main"], ["git", "checkout", "main"],
+                ["git", "merge", "--ff-only", "origin/main"]):
+        result = run(cmd)
+        if result.returncode != 0:
+            return f"{' '.join(cmd)}: {(result.stderr or result.stdout or '').strip()}"
+    return ""
+
+
+# --- claude calls and usage limits ---
+
+_USAGE_LIMIT_RE = re.compile(r"hit your .{0,40}limit|(usage|session) limit", re.IGNORECASE)
+# shortcut: fixed wait instead of parsing the reset time from the message; parse it if the extra tries matter
+USAGE_LIMIT_PAUSE_SECONDS = 1800
+
+
+def usage_limited(result) -> bool:
+    return result.returncode != 0 and bool(_USAGE_LIMIT_RE.search((result.stdout or "") + (result.stderr or "")))
+
+
+def run_claude(prompt: str, tools: str) -> subprocess.CompletedProcess:
+    result = run(["claude", "-p", prompt, "--allowedTools", tools])
+    bump_counter("daily_claude_calls")
+    if usage_limited(result):
+        state = _read_state()
+        state["paused_until"] = time.time() + USAGE_LIMIT_PAUSE_SECONDS
+        _write_state(state)
+        log_event("usage_limit_pause", "-", {"seconds": str(USAGE_LIMIT_PAUSE_SECONDS)})
+    return result
+
+
+def is_paused() -> bool:
+    return time.time() < _read_state().get("paused_until", 0)
 
 
 # --- event log / state ---

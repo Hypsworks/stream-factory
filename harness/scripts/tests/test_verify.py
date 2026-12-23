@@ -387,6 +387,7 @@ class _MainPipelineTestBase(unittest.TestCase):
         _git(self.repo_dir, "checkout", "-q", "main")
 
         self.gh_calls = []
+        self.claude_calls = 0
         self.old_cwd = os.getcwd()
         os.chdir(self.repo_dir)
         self.addCleanup(lambda: os.chdir(self.old_cwd))
@@ -394,18 +395,24 @@ class _MainPipelineTestBase(unittest.TestCase):
     # Overridden by subclasses that want to simulate a failing `gh` call.
     pr_create_returncode = 0
     pr_merge_returncode = 0
+    pr_state = "MERGED"
+    test_returncode = 0
+    claude_returncode = 0
 
     def _fake_run(self, cmd, **kwargs):
         if cmd[0] == "git":
             return subprocess.run(cmd, text=True, capture_output=True, encoding="utf-8")
         if cmd[0] == "claude":
-            return SimpleNamespace(returncode=0, stdout=self.verdict_text, stderr="")
+            self.claude_calls += 1
+            return SimpleNamespace(returncode=self.claude_returncode, stdout=self.verdict_text, stderr="")
         if cmd[0] == "gh":
             self.gh_calls.append(cmd)
             if cmd[:4] == ["gh", "pr", "list", "--head"]:
                 return SimpleNamespace(returncode=0, stdout=self.existing_pr_num, stderr="")
             if cmd[:3] == ["gh", "issue", "view"]:
                 return SimpleNamespace(returncode=0, stdout=self.retry_label, stderr="")
+            if cmd[:3] == ["gh", "pr", "view"]:
+                return SimpleNamespace(returncode=0, stdout=self.pr_state, stderr="")
             if cmd[:3] == ["gh", "pr", "create"]:
                 return SimpleNamespace(
                     returncode=self.pr_create_returncode,
@@ -419,7 +426,7 @@ class _MainPipelineTestBase(unittest.TestCase):
                     stderr="" if self.pr_merge_returncode == 0 else "merge failed",
                 )
             return SimpleNamespace(returncode=0, stdout="", stderr="")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=self.test_returncode, stdout="test output", stderr="")
 
     def _run_main(self):
         with mock.patch.object(lib, "run", side_effect=self._fake_run), \
@@ -427,6 +434,7 @@ class _MainPipelineTestBase(unittest.TestCase):
              mock.patch.object(lib, "log_event"), \
              mock.patch.object(lib, "bump_counter"), \
              mock.patch.object(gate, "check_gate", return_value=(True, "")), \
+             mock.patch.object(verify, "detect_test_cmd", return_value=["fake-tests"]), \
              mock.patch.object(sys, "argv", ["verify.py", self.issue, self.branch]):
             return verify.main()
 
@@ -509,6 +517,46 @@ class MainApproveCreateFailureTest(_MainPipelineTestBase):
         self.assertIsNotNone(self._gh_call("gh", "pr", "create"))
         self.assertIsNone(self._gh_call("gh", "pr", "merge", self.branch, "--squash", "--delete-branch"))
         self.assertIsNone(self._gh_call("gh", "issue", "close", self.issue))
+
+
+class MainNeverClaimsUnfinishedWorkTest(_MainPipelineTestBase):
+    """An issue may only be closed as merged when the tests passed, the
+    Verifier clearly approved, and GitHub says the merge happened (#92)."""
+
+    verdict_text = "VERDICT: APPROVE\n"
+    existing_pr_num = "5"
+    retry_label = ""
+
+    def _assert_not_closed(self, label):
+        self.assertEqual(self._run_main(), 1)
+        self.assertIsNone(self._gh_call("gh", "issue", "close"))
+        if label:
+            self.assertIsNotNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", f"state:{label}"))
+
+    def test_merge_that_did_not_happen(self):
+        self.pr_state = "OPEN"
+        self._assert_not_closed("needs-human")
+
+    def test_failing_tests_never_reach_the_reviewer(self):
+        self.test_returncode = 1
+        self._assert_not_closed("ready")
+        self.assertEqual(self.claude_calls, 0)
+
+    def test_rejection_that_quotes_the_approval_words(self):
+        self.verdict_text = "VERDICT: REJECT\nREASON: I can't say VERDICT: APPROVE\nVERDICT: APPROVE\n"
+        self._assert_not_closed("ready")
+        self.assertIsNone(self._gh_call("gh", "pr", "merge"))
+
+    def test_verifier_crash(self):
+        self.claude_returncode = 1
+        self._assert_not_closed("needs-human")
+
+    def test_usage_limit_leaves_the_issue_in_review(self):
+        self.claude_returncode = 1
+        self.verdict_text = "You've hit your session limit"
+        with mock.patch.object(lib, "_write_state"):
+            self._assert_not_closed(None)
+        self.assertIsNone(self._gh_call("gh", "issue", "edit"))
 
 
 class MainRejectRetryTest(_MainPipelineTestBase):

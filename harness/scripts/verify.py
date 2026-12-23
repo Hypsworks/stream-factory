@@ -12,6 +12,7 @@ from pathlib import Path
 
 import gate
 import lib
+from build import render
 
 PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
 
@@ -44,11 +45,40 @@ def detect_test_cmd() -> list[str] | None:
     return None
 
 
-def run_test_cmd(cmd: list[str] | None) -> str:
+def run_test_cmd(cmd: list[str] | None) -> tuple[bool, str]:
     if cmd is None:
-        return "no test runner detected (checked package.json scripts.test and run_tests.sh)"
+        return False, "no test runner detected (checked package.json scripts.test, run_tests.sh and test_*.py)"
     result = lib.run(cmd)
-    return result.stdout + result.stderr
+    return result.returncode == 0, result.stdout + result.stderr
+
+
+def approved(output: str) -> bool:
+    """Exactly one verdict line, and it says APPROVE. A plain substring check
+    would also merge a rejection that quotes the words."""
+    return re.findall(r"^[`*]*VERDICT: (APPROVE|REJECT)\b", output, re.MULTILINE) == ["APPROVE"]
+
+
+def reject(issue, config: dict, reason: str) -> int:
+    """Send the work back to the Builder, or to a person once retries run out."""
+    new_retry = lib.get_retry_count(issue) + 1
+    lib.run(["gh", "issue", "comment", str(issue), "--body", reason])
+    if new_retry >= lib.cfg_int(config, "MAX_RETRIES"):
+        lib.set_state_label(issue, "needs-human")
+        lib.log_event("verify_reject_final", issue, {"reason": reason})
+    else:
+        lib.set_retry_count(issue, new_retry)
+        lib.set_state_label(issue, "ready")
+        lib.log_event("verify_reject_retry", issue, {"reason": reason, "retry": str(new_retry)})
+    print("REJECTED")
+    return 1
+
+
+def stop(issue, reason: str, detail: str) -> int:
+    """Something other than the code went wrong: a person has to look."""
+    lib.set_state_label(issue, "needs-human")
+    lib.log_event("verify_error", issue, {"reason": reason, "detail": detail[-2000:]})
+    print(f"ERROR: {reason}: {detail}")
+    return 1
 
 
 def changed_test_files(base: str, branch: str) -> list[str]:
@@ -110,44 +140,47 @@ def pre_fix_test_output(base: str, branch: str, test_files: list[str]) -> str:
 
 def main() -> int:
     issue, branch = sys.argv[1], sys.argv[2]
-    base = "main"
     config = lib.load_config(Path(__file__).parent.parent / "config.env")
+
+    # Compare with where the branch started, so newer work on main isn't counted as part of it.
+    base = lib.run(["git", "merge-base", "main", branch]).stdout.strip() or "main"
+    # The merge below is refused unless GitHub has exactly the commit tested here.
+    tested_sha = lib.run(["git", "rev-parse", branch]).stdout.strip()
 
     workdir = tempfile.mkdtemp()
     worktree_add = lib.run(["git", "worktree", "add", workdir, branch])
     if worktree_add.returncode != 0:
         shutil.rmtree(workdir, ignore_errors=True)
-        detail = (worktree_add.stderr or worktree_add.stdout or "").strip()
-        lib.log_event("verify_error", issue, {"reason": "git worktree add failed", "detail": detail})
-        print(f"ERROR: git worktree add failed: {detail}")
-        return 1
+        return stop(issue, "git worktree add failed", (worktree_add.stderr or worktree_add.stdout or "").strip())
 
     old_cwd = os.getcwd()
     os.chdir(workdir)
-    gate_passed = True
-    gate_reason = ""
-    verdict_text = ""
+    tests_passed, test_output, verdict = False, "", None
     try:
         gate_passed, gate_reason = gate.check_gate(issue, branch, base, config)
         if gate_passed:
-            test_output = run_test_cmd(detect_test_cmd())
-            test_files = changed_test_files(base, branch)
-            pre_fix_output = pre_fix_test_output(base, branch, test_files)
-            coverage_delta = "see coverage tool output in TEST_OUTPUT above"
-
+            test_cmd = detect_test_cmd()
+            tests_passed, test_output = run_test_cmd(test_cmd)
+            if test_cmd is None:
+                gate_passed, gate_reason = False, test_output
+        if gate_passed and tests_passed:
+            pre_fix_output = pre_fix_test_output(base, branch, changed_test_files(base, branch))
+            issue_text = lib.run(
+                ["gh", "issue", "view", str(issue), "--json", "title,body", "-q", '.title + "\\n\\n" + .body']
+            ).stdout
+            values = {
+                "ISSUE_NUMBER": str(issue),
+                "BRANCH_NAME": branch,
+                "BASE": base,
+                "ISSUE_TEXT": issue_text,
+                "TEST_OUTPUT": test_output,
+                "PRE_FIX_TEST_OUTPUT": pre_fix_output,
+                "GATE_RESULT": "PASS",
+            }
             template = PROMPTS_DIR.joinpath("verifier.md").read_text(encoding="utf-8")
-            prompt = (
-                template.replace("{{ISSUE_NUMBER}}", str(issue))
-                .replace("{{BRANCH_NAME}}", branch)
-                .replace("{{TEST_OUTPUT}}", test_output)
-                .replace("{{PRE_FIX_TEST_OUTPUT}}", pre_fix_output)
-                .replace("{{COVERAGE_DELTA}}", coverage_delta)
-                .replace("{{GATE_RESULT}}", "PASS")
+            verdict = lib.run_claude(
+                render(template, values), "Bash(git diff:*),Bash(git log:*),Bash(git show:*),Read,Grep,Glob"
             )
-
-            result = lib.run(["claude", "-p", prompt, "--allowedTools", "Bash(git:*),Read,Grep,Glob"])
-            lib.bump_counter("daily_claude_calls")
-            verdict_text = result.stdout + result.stderr
     finally:
         os.chdir(old_cwd)
         removed = lib.run(["git", "worktree", "remove", workdir, "--force"])
@@ -161,45 +194,44 @@ def main() -> int:
         print(f"REJECTED (gate): {gate_reason}")
         return 1
 
-    if "VERDICT: APPROVE" in verdict_text:
-        pr_num = lib.run(
-            ["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number", "-q", ".[0].number"]
-        ).stdout.strip()
-        if not pr_num or pr_num == "null":
-            create_result = lib.run(["gh", "pr", "create", "--head", branch, "--base", "main",
-                      "--title", f"Fixes #{issue}", "--body", f"Auto-verified. Closes #{issue}."])
-            if create_result.returncode != 0:
-                detail = (create_result.stderr or create_result.stdout or "").strip()
-                lib.log_event("verify_error", issue, {"reason": "gh pr create failed", "detail": detail})
-                print(f"ERROR: gh pr create failed: {detail}")
-                return 1
-        else:
-            lib.run(["gh", "pr", "comment", pr_num, "--body", "Auto-verified by the Verifier agent."])
-        merge_result = lib.run(["gh", "pr", "merge", branch, "--squash", "--delete-branch"])
-        if merge_result.returncode != 0:
-            detail = (merge_result.stderr or merge_result.stdout or "").strip()
-            lib.log_event("verify_error", issue, {"reason": "gh pr merge failed", "detail": detail})
-            print(f"ERROR: gh pr merge failed: {detail}")
-            return 1
-        lib.run(["gh", "issue", "close", str(issue), "--comment", "Auto-verified and merged."])
-        lib.log_event("verify_approve", issue, {})
-        print("APPROVED")
-        return 0
+    if not tests_passed:
+        return reject(issue, config, f"REASON: the test suite fails on this branch:\n{test_output[-2000:]}")
 
-    reason_match = re.search(r"^REASON:.*$", verdict_text, re.MULTILINE)
-    reason = reason_match.group(0) if reason_match else "REASON: unspecified"
-    retry = lib.get_retry_count(issue)
-    new_retry = retry + 1
-    lib.run(["gh", "issue", "comment", str(issue), "--body", reason])
-    if new_retry >= lib.cfg_int(config, "MAX_RETRIES"):
-        lib.set_state_label(issue, "needs-human")
-        lib.log_event("verify_reject_final", issue, {"reason": reason})
+    if lib.usage_limited(verdict):
+        # Still labelled in-review, so run.py verifies it again after the pause.
+        print("VERIFY PAUSED: usage limit reached")
+        return 1
+    if verdict.returncode != 0:
+        return stop(issue, "verifier did not run", (verdict.stderr or verdict.stdout or "").strip())
+
+    if not approved(verdict.stdout):
+        found = re.search(r"^REASON:.*", verdict.stdout, re.MULTILINE | re.DOTALL)
+        return reject(issue, config, found.group(0).strip() if found else "REASON: unspecified")
+
+    pr = lib.run(
+        ["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number", "-q", ".[0].number"]
+    ).stdout.strip()
+    if not pr or pr == "null":
+        created = lib.run(["gh", "pr", "create", "--head", branch, "--base", "main",
+                           "--title", f"Fixes #{issue}", "--body", f"Auto-verified. Closes #{issue}."])
+        if created.returncode != 0:
+            return stop(issue, "gh pr create failed", (created.stderr or created.stdout or "").strip())
+        pr = created.stdout.strip() or branch
     else:
-        lib.set_retry_count(issue, new_retry)
-        lib.set_state_label(issue, "ready")
-        lib.log_event("verify_reject_retry", issue, {"reason": reason, "retry": str(new_retry)})
-    print("REJECTED")
-    return 1
+        lib.run(["gh", "pr", "comment", pr, "--body", "Auto-verified by the Verifier agent."])
+
+    merged = lib.run(["gh", "pr", "merge", branch, "--squash", "--delete-branch", "--match-head-commit", tested_sha])
+    if merged.returncode != 0:
+        return stop(issue, "gh pr merge failed", (merged.stderr or merged.stdout or "").strip())
+    # gh also exits 0 when it only queued the merge, so ask GitHub before saying it's done.
+    pr_state = lib.run(["gh", "pr", "view", pr, "--json", "state", "-q", ".state"]).stdout.strip()
+    if pr_state != "MERGED":
+        return stop(issue, "merge not confirmed", f"pull request {pr} is {pr_state or 'unknown'}")
+
+    lib.run(["gh", "issue", "close", str(issue), "--comment", "Auto-verified and merged."])
+    lib.log_event("verify_approve", issue, {})
+    print("APPROVED")
+    return 0
 
 
 if __name__ == "__main__":

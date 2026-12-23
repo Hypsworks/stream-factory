@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -328,6 +329,41 @@ class CounterStateTest(unittest.TestCase):
         # No leftover temp file after a successful write.
         leftovers = [p for p in self.tmpdir.iterdir() if p != self.state_file]
         self.assertEqual(leftovers, [])
+
+
+class SyncMainTest(unittest.TestCase):
+    """Uses a real origin: old copies of main caused issues #59 and #92."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.origin, self.local = Path(tmp.name, "origin"), Path(tmp.name, "local")
+        self.origin.mkdir()
+        self.git(self.origin, "init", "-q", "-b", "main")
+        self.commit("one")
+        self.git(Path(tmp.name), "clone", "-q", str(self.origin), str(self.local))
+        self.commit("two")
+        old_cwd = os.getcwd()
+        os.chdir(self.local)
+        self.addCleanup(os.chdir, old_cwd)
+
+    def git(self, cwd, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                       cwd=cwd, check=True, capture_output=True)
+
+    def commit(self, name):
+        (self.origin / name).write_text(name, encoding="utf-8")
+        self.git(self.origin, "add", ".")
+        self.git(self.origin, "commit", "-q", "-m", name)
+
+    def test_picks_up_new_commits(self):
+        self.assertEqual(lib.sync_main(), "")
+        self.assertTrue(Path("two").exists())
+
+    def test_refuses_to_touch_uncommitted_work(self):
+        Path("one").write_text("my edit", encoding="utf-8")
+        self.assertIn("uncommitted", lib.sync_main())
+        self.assertEqual(Path("one").read_text(encoding="utf-8"), "my edit")
 
 
 if __name__ == "__main__":

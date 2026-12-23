@@ -15,6 +15,14 @@ import lib
 
 PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
 
+# No push and no gh: the harness does those itself. This limits mistakes, it is
+# not a sandbox -- test commands can run any code the Builder wrote.
+DEFAULT_TOOLS = ",".join([
+    "Read", "Write", "Edit", "Grep", "Glob",
+    "Bash(git add:*)", "Bash(git commit:*)", "Bash(git diff:*)", "Bash(git status:*)", "Bash(git log:*)",
+    "Bash(npm test:*)", "Bash(npm run:*)", "Bash(python -m unittest:*)", "Bash(python -m pytest:*)",
+])
+
 _COND_BLOCK_RE = re.compile(r"\{\{#(\w+)\}\}(.*?)\{\{/\1\}\}", re.DOTALL)
 _PLACEHOLDER_RE = re.compile(r"\{\{(\w+)\}\}")
 
@@ -50,13 +58,29 @@ def get_prior_feedback(issue) -> str:
         comments = json.loads(result.stdout).get("comments", [])
     except json.JSONDecodeError:
         return ""
-    reasons = [c["body"] for c in comments if c["body"].startswith("REASON:")]
+    # Anyone can comment on a public repo, so only trust what this account wrote.
+    reasons = [c["body"] for c in comments if c.get("viewerDidAuthor") and c["body"].startswith("REASON:")]
     return "\n".join(reasons[-3:])
+
+
+def _back_to_main(issue) -> None:
+    # verify.py's `git worktree add` refuses a branch that is checked out here.
+    # Half-finished edits are stashed so they can't leak into the next issue.
+    if lib.run(["git", "status", "--porcelain"]).stdout.strip():
+        lib.run(["git", "stash", "push", "-u", "-m", f"harness: leftovers from issue {issue}"])
+    lib.run(["git", "checkout", "main"])
 
 
 def main() -> int:
     issue = sys.argv[1]
     config = lib.load_config(Path(__file__).parent.parent / "config.env")
+
+    problem = lib.sync_main()
+    if problem:
+        # The issue keeps its state:ready label, so it is picked up once this is sorted out.
+        lib.log_event("build_sync_failed", issue, {"detail": problem[-2000:]})
+        print(f"BUILD SKIPPED: could not update main: {problem}")
+        return 1
 
     retry = lib.get_retry_count(issue)
     branch = f"auto/issue-{issue}"
@@ -88,10 +112,15 @@ def main() -> int:
 
     lib.set_state_label(issue, "in-progress")
     before_sha = lib.run(["git", "rev-parse", "HEAD"]).stdout.strip()
-    claude_result = lib.run(["claude", "-p", prompt, "--allowedTools", "Bash,Read,Write,Edit,Grep,Glob"])
-    lib.bump_counter("daily_claude_calls")
+    claude_result = lib.run_claude(prompt, config.get("BUILDER_TOOLS", DEFAULT_TOOLS))
     after_sha = lib.run(["git", "rev-parse", "HEAD"]).stdout.strip()
     commits_made = after_sha != before_sha
+
+    if lib.usage_limited(claude_result):
+        lib.set_state_label(issue, "ready")
+        _back_to_main(issue)
+        print("BUILD PAUSED: usage limit reached, issue is back in the queue")
+        return 1
 
     # A crashed/errored claude invocation or one that made no commits at all
     # is an infrastructure failure, not a rejected fix -- don't hand it to
@@ -111,21 +140,23 @@ def main() -> int:
             },
         )
         lib.set_state_label(issue, "needs-human")
-        # Leave HEAD on main: see comment below.
-        lib.run(["git", "checkout", "main"])
+        _back_to_main(issue)
         print(f"BUILD FAILED: claude exited {claude_result.returncode}, commits_made={commits_made}")
         return 1
 
-    # Safety net: the Builder is instructed to push+PR itself now, but if it
-    # didn't, make sure the branch is at least on origin.
-    lib.run(["git", "push", "-u", "origin", branch])
+    push = lib.run(["git", "push", "-u", "origin", branch])
+    if push.returncode != 0:
+        detail = (push.stderr or push.stdout or "").strip()
+        lib.log_event("build_push_failed", issue, {"branch": branch, "detail": detail[-2000:]})
+        lib.set_state_label(issue, "needs-human")
+        _back_to_main(issue)
+        print(f"BUILD FAILED: git push failed: {detail}")
+        return 1
 
     lib.set_state_label(issue, "in-review")
     lib.log_event("build_complete", issue, {"branch": branch, "retry": str(retry)})
 
-    # Leave HEAD on main: verify.py's `git worktree add` refuses to check out
-    # a branch that's already checked out elsewhere, including here.
-    lib.run(["git", "checkout", "main"])
+    _back_to_main(issue)
 
     print(branch)
     return 0

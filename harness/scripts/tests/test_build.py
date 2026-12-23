@@ -45,6 +45,8 @@ def _current_branch(cwd: Path) -> str:
 
 
 class BuildLeavesMainCheckedOutTest(unittest.TestCase):
+    sync_problem = ""
+
     def setUp(self):
         self.repo_dir = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: shutil.rmtree(self.repo_dir, ignore_errors=True))
@@ -58,7 +60,7 @@ class BuildLeavesMainCheckedOutTest(unittest.TestCase):
         _git(self.repo_dir, "branch", "-M", "main")
 
     def _fake_run(self, cmd, **kwargs):
-        if cmd[0] == "git":
+        if cmd[0] == "git" and cmd[1] != "push":
             return subprocess.run(cmd, cwd=self.repo_dir, text=True, capture_output=True)
         if cmd[0] == "gh" and cmd[-1] == ".labels[].name":
             return SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -79,6 +81,7 @@ class BuildLeavesMainCheckedOutTest(unittest.TestCase):
         with mock.patch.object(lib, "run", side_effect=self._fake_run), \
              mock.patch.object(lib, "load_config", return_value={"FORBIDDEN_PATH_REGEX": "migrations/"}), \
              mock.patch.object(lib, "bump_counter"), \
+             mock.patch.object(lib, "sync_main", return_value=self.sync_problem), \
              mock.patch.object(lib, "log_event"), \
              mock.patch.object(sys, "argv", ["build.py", "1"]):
             rc = build.main()
@@ -92,6 +95,7 @@ class BuildLeavesMainCheckedOutTest(unittest.TestCase):
         with mock.patch.object(lib, "run", side_effect=self._fake_run), \
              mock.patch.object(lib, "load_config", return_value={"FORBIDDEN_PATH_REGEX": "migrations/"}), \
              mock.patch.object(lib, "bump_counter"), \
+             mock.patch.object(lib, "sync_main", return_value=self.sync_problem), \
              mock.patch.object(lib, "log_event"), \
              mock.patch.object(sys, "argv", ["build.py", "1"]):
             build.main()
@@ -115,6 +119,8 @@ class BuildInfraFailureTest(unittest.TestCase):
     build.main() instead detects the failure and routes straight to
     needs-human without ever claiming in-review/build_complete."""
 
+    sync_problem = ""
+
     def setUp(self):
         self.repo_dir = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: shutil.rmtree(self.repo_dir, ignore_errors=True))
@@ -127,8 +133,13 @@ class BuildInfraFailureTest(unittest.TestCase):
         _git(self.repo_dir, "commit", "-q", "-m", "base")
         _git(self.repo_dir, "branch", "-M", "main")
 
+    push_returncode = 0
+    claude_error = "rate limited"
+
     def _fake_run(self, claude_returncode, make_commit):
         def _run(cmd, **kwargs):
+            if cmd[:2] == ["git", "push"]:
+                return SimpleNamespace(returncode=self.push_returncode, stdout="", stderr="")
             if cmd[0] == "git":
                 return subprocess.run(cmd, cwd=self.repo_dir, text=True, capture_output=True)
             if cmd[0] == "gh" and cmd[-1] == ".labels[].name":
@@ -140,7 +151,7 @@ class BuildInfraFailureTest(unittest.TestCase):
                     (self.repo_dir / "file.txt").write_text("fixed\n", encoding="utf-8")
                     _git(self.repo_dir, "add", ".")
                     _git(self.repo_dir, "commit", "-q", "-m", "builder commit")
-                return SimpleNamespace(returncode=claude_returncode, stdout="", stderr="rate limited")
+                return SimpleNamespace(returncode=claude_returncode, stdout="", stderr=self.claude_error)
             # gh issue edit/comment, git push (no remote configured in this
             # throwaway repo) -- none of these are asserted on here.
             return SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -150,6 +161,7 @@ class BuildInfraFailureTest(unittest.TestCase):
         with mock.patch.object(lib, "run", side_effect=self._fake_run(claude_returncode, make_commit)), \
              mock.patch.object(lib, "load_config", return_value={"FORBIDDEN_PATH_REGEX": "migrations/"}), \
              mock.patch.object(lib, "bump_counter"), \
+             mock.patch.object(lib, "sync_main", return_value=self.sync_problem), \
              mock.patch.object(lib, "log_event") as mock_log, \
              mock.patch.object(lib, "set_state_label") as mock_label, \
              mock.patch.object(sys, "argv", ["build.py", "1"]):
@@ -187,6 +199,36 @@ class BuildInfraFailureTest(unittest.TestCase):
         self.assertNotIn("build_infra_failure", logged_events)
 
 
+    def test_usage_limit_puts_the_issue_back_in_the_queue(self):
+        self.claude_error = "You've hit your session limit \u00b7 resets 12pm (America/New_York)"
+        with mock.patch.object(lib, "_write_state") as write_state:
+            rc, _, mock_label = self._run_build(claude_returncode=1, make_commit=False)
+
+        self.assertEqual(rc, 1)
+        self.assertEqual(mock_label.call_args_list[-1], mock.call("1", "ready"))
+        self.assertIn("paused_until", write_state.call_args.args[0])
+
+    def test_failed_push_is_not_sent_to_review(self):
+        self.push_returncode = 1
+        rc, _, mock_label = self._run_build(claude_returncode=0, make_commit=True)
+
+        self.assertEqual(rc, 1)
+        self.assertEqual(mock_label.call_args_list[-1], mock.call("1", "needs-human"))
+
+    def test_does_not_build_on_an_outdated_main(self):
+        self.sync_problem = "git fetch origin main: offline"
+        rc, _, mock_label = self._run_build(claude_returncode=0, make_commit=True)
+
+        self.assertEqual(rc, 1)
+        mock_label.assert_not_called()
+
+    def test_leftover_edits_do_not_leak_into_the_next_issue(self):
+        (self.repo_dir / "half-done.txt").write_text("oops\n", encoding="utf-8")
+        self._run_build(claude_returncode=1, make_commit=False)
+
+        self.assertFalse((self.repo_dir / "half-done.txt").exists())
+
+
 class GetPriorFeedbackTest(unittest.TestCase):
     """Tests for issue #44: get_prior_feedback() used to call json.loads()
     on `gh issue view`'s output unconditionally. lib.run() never raises on
@@ -213,11 +255,12 @@ class GetPriorFeedbackTest(unittest.TestCase):
     def test_extracts_last_three_reason_comments_on_success(self):
         comments = {
             "comments": [
-                {"body": "unrelated comment"},
-                {"body": "REASON: one"},
-                {"body": "REASON: two"},
-                {"body": "REASON: three"},
-                {"body": "REASON: four"},
+                {"viewerDidAuthor": True, "body": "unrelated comment"},
+                {"viewerDidAuthor": True, "body": "REASON: one"},
+                {"viewerDidAuthor": True, "body": "REASON: two"},
+                {"viewerDidAuthor": True, "body": "REASON: three"},
+                {"viewerDidAuthor": True, "body": "REASON: four"},
+                {"viewerDidAuthor": False, "body": "REASON: planted by a stranger"},
             ]
         }
         fake_run = mock.Mock(return_value=SimpleNamespace(returncode=0, stdout=json.dumps(comments), stderr=""))

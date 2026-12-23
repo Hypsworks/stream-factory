@@ -48,6 +48,29 @@ def run_build_stage(issue_result, build_runner, verify_runner=run_stage) -> None
         print("no ready issues")
 
 
+def next_issue(state: str):
+    return lib.run([
+        "gh", "issue", "list", "--state", "open", "--label", f"state:{state}",
+        "--limit", "1", "--json", "number", "-q", ".[0].number",
+    ])
+
+
+def resume_review(issue_result, verify_runner=run_stage) -> bool:
+    """Stages run one at a time, so an issue still in review here was
+    interrupted (usage limit, crash). Finish it before building anything new."""
+    issue = issue_result.stdout.strip()
+    if not issue or issue == "null":
+        return False
+    verify_runner("verify.py", issue, f"auto/issue-{issue}")
+    return True
+
+
+def create_labels() -> None:
+    for name in ("type:auto-detected", "risk:low", "risk:high", *(f"retry:{n}" for n in range(1, 10)),
+                 *(f"state:{s}" for s in lib._STATES)):
+        lib.run(["gh", "label", "create", name])  # fails harmlessly when it already exists
+
+
 def due(stage: str, interval_seconds: int) -> bool:
     """A stage is due once its own interval has elapsed since its own last
     run. Last-run times are persisted in .harness/state.json (via
@@ -62,14 +85,22 @@ def due(stage: str, interval_seconds: int) -> bool:
 def main() -> int:
     config = lib.load_config(Path(__file__).parent.parent / "config.env")
 
+    create_labels()
+
     while True:
         if lib.is_halted():
             print(f"Daemon halted: {lib.HALT_FILE.read_text(encoding='utf-8')}")
             print(f"Fix the issue, then: rm {lib.HALT_FILE}")
             return 1
 
-        run_stage("overseer.py")
+        if run_stage("overseer.py").returncode != 0:
+            lib.halt_daemon("overseer.py crashed, so no limits were being checked")
         if lib.is_halted():
+            continue
+
+        if lib.is_paused():
+            print("paused: usage limit reached")
+            time.sleep(lib.cfg_int(config, "LOOP_TICK_SECONDS"))
             continue
 
         lib.reset_daily_counters_if_new_day()
@@ -86,16 +117,13 @@ def main() -> int:
             lib.set_last_run("triage")
 
         if due("build", lib.cfg_int(config, "BUILD_INTERVAL_SECONDS")):
-            issue_result = lib.run([
-                "gh", "issue", "list", "--state", "open", "--label", "state:ready",
-                "--limit", "1", "--json", "number", "-q", ".[0].number",
-            ])
-            # Captured (not streamed) like the old run.sh, which relied on
-            # command substitution to grab build.sh's final printed line.
-            run_build_stage(
-                issue_result,
-                lambda issue: lib.run([sys.executable, str(SCRIPTS_DIR / "build.py"), issue]),
-            )
+            if not resume_review(next_issue("in-review")):
+                # Captured (not streamed) like the old run.sh, which relied on
+                # command substitution to grab build.sh's final printed line.
+                run_build_stage(
+                    next_issue("ready"),
+                    lambda issue: lib.run([sys.executable, str(SCRIPTS_DIR / "build.py"), issue]),
+                )
             lib.set_last_run("build")
 
         if due("tune", lib.cfg_int(config, "TUNER_INTERVAL_SECONDS")):

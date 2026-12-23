@@ -120,6 +120,30 @@ class RunBuildStageTest(unittest.TestCase):
         verify_runner.assert_not_called()
 
 
+class ResumeReviewTest(unittest.TestCase):
+    def test_interrupted_review_is_finished_first(self):
+        runner = mock.Mock()
+        self.assertTrue(run.resume_review(SimpleNamespace(stdout="7\n"), runner))
+        runner.assert_called_once_with("verify.py", "7", "auto/issue-7")
+
+    def test_nothing_in_review(self):
+        runner = mock.Mock()
+        self.assertFalse(run.resume_review(SimpleNamespace(stdout=""), runner))
+        runner.assert_not_called()
+
+
+class OverseerCrashTest(unittest.TestCase):
+    def test_crash_halts_the_loop(self):
+        with mock.patch.object(lib, "load_config", return_value={}), \
+             mock.patch.object(run, "create_labels"), \
+             mock.patch.object(run, "run_stage", return_value=SimpleNamespace(returncode=1)), \
+             mock.patch.object(lib, "is_halted", side_effect=[False, True, True]), \
+             mock.patch.object(lib, "HALT_FILE"), \
+             mock.patch.object(lib, "halt_daemon") as halt:
+            self.assertEqual(run.main(), 1)
+        halt.assert_called_once()
+
+
 class DueTest(unittest.TestCase):
     def setUp(self):
         self.tmpdir = Path(tempfile.mkdtemp())

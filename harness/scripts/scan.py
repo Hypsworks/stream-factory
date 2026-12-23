@@ -25,10 +25,7 @@ def main() -> int:
     prompt = prompt.replace("{{MAX_ISSUES_PER_SCAN}}", config["MAX_ISSUES_PER_SCAN"])
     prompt = prompt.replace("{{MAX_OPEN_AUTO_ISSUES}}", config["MAX_OPEN_AUTO_ISSUES"])
 
-    result = lib.run(
-        ["claude", "-p", prompt, "--allowedTools", "Bash(gh:*),Bash(git:*),Read,Grep,Glob"]
-    )
-    lib.bump_counter("daily_claude_calls")
+    result = lib.run_claude(prompt, "Bash(gh:*),Bash(git:*),Read,Grep,Glob")
 
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()
