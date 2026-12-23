@@ -7,7 +7,7 @@ Issue body:
 
 {{#PRIOR_FEEDBACK}}
 This is retry attempt {{RETRY_COUNT}}. Prior attempt(s) were rejected by the
-Verifier for these reasons — do not repeat these mistakes:
+Verifier, or sent back by a person, for these reasons — do not repeat these mistakes:
 {{PRIOR_FEEDBACK}}
 If you remember an earlier attempt, uncommitted edits from it are gone, so
 re-read files before changing them. If your earlier approach was the reason

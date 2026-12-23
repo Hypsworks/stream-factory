@@ -30,7 +30,7 @@ def check_reject_rate(config: dict) -> tuple[bool, str]:
     window = lib.cfg_int(config, "REJECT_RATE_WINDOW")
     recent = [
         e for e in _tail_log(500)
-        if e.get("event") == "verify_approve" or "verify_reject" in e.get("event", "")
+        if e.get("event") in ("verify_approve", "verify_awaiting_merge") or "verify_reject" in e.get("event", "")
     ][-window:]
     total = len(recent)
     rejects = sum(1 for e in recent if "verify_reject" in e.get("event", ""))

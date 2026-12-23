@@ -417,6 +417,7 @@ class _MainPipelineTestBase(unittest.TestCase):
     pr_create_returncode = 0
     pr_merge_returncode = 0
     pr_state = "MERGED"
+    auto_merge = "true"
     test_returncode = 0
     claude_returncode = 0
 
@@ -451,7 +452,7 @@ class _MainPipelineTestBase(unittest.TestCase):
 
     def _run_main(self):
         with mock.patch.object(lib, "run", side_effect=self._fake_run), \
-             mock.patch.object(lib, "load_config", return_value={"MAX_RETRIES": "3"}), \
+             mock.patch.object(lib, "load_config", return_value={"MAX_RETRIES": "3", "AUTO_MERGE": self.auto_merge}), \
              mock.patch.object(lib, "log_event"), \
              mock.patch.object(lib, "bump_counter"), \
              mock.patch.object(gate, "check_gate", return_value=(True, "")), \
@@ -586,6 +587,29 @@ class MainNeverClaimsUnfinishedWorkTest(_MainPipelineTestBase):
         with mock.patch.object(lib, "_write_state"):
             self._assert_not_closed(None)
         self.assertIsNone(self._gh_call("gh", "issue", "edit"))
+
+
+class AskBeforeMergingTest(_MainPipelineTestBase):
+    """Without an explicit AUTO_MERGE=true, approved work waits for a person."""
+
+    verdict_text = "VERDICT: APPROVE\n"
+    existing_pr_num = "5"
+    retry_label = ""
+
+    def test_only_an_explicit_true_merges(self):
+        for value in ("false", "", "yes", "ture"):
+            with self.subTest(value=value):
+                self.auto_merge, self.gh_calls = value, []
+                self.assertEqual(self._run_main(), 0)
+                self.assertIsNone(self._gh_call("gh", "pr", "merge"))
+                self.assertIsNone(self._gh_call("gh", "issue", "close"))
+                self.assertIsNotNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", "state:awaiting-merge"))
+                self.assertTrue(self._gh_call("gh", "issue", "comment")[-1].startswith(f"{lib.READY_NOTE}: #5"))
+
+    def test_rejected_work_is_not_offered(self):
+        self.auto_merge, self.verdict_text = "false", "VERDICT: REJECT\nREASON: no\n"
+        self.assertEqual(self._run_main(), 1)
+        self.assertIsNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", "state:awaiting-merge"))
 
 
 class RepoCheckTest(_MainPipelineTestBase):

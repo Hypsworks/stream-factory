@@ -63,6 +63,22 @@ def get_prior_feedback(issue) -> str:
     return "\n".join(reasons[-3:])
 
 
+def get_sent_back_feedback(issue) -> str:
+    """What a person wrote after we told them it was ready to merge, or "" if
+    this issue was never handed to them."""
+    result = lib.run(["gh", "issue", "view", str(issue), "--json", "comments"])
+    try:
+        comments = json.loads(result.stdout or "{}").get("comments", [])
+    except json.JSONDecodeError:
+        return ""
+    # Same rule as above: only this account, because anyone can comment on a public repo.
+    ours = [c["body"] for c in comments if c.get("viewerDidAuthor")]
+    ready = [i for i, body in enumerate(ours) if body.startswith(lib.READY_NOTE)]
+    if not ready:
+        return ""
+    return "\n".join(ours[ready[-1] + 1:]) or "A person sent it back without saying why."
+
+
 def _back_to_main(issue) -> None:
     # verify.py's `git worktree add` refuses a branch that is checked out here.
     # Half-finished edits are stashed so they can't leak into the next issue.
@@ -86,10 +102,10 @@ def main() -> int:
     branch = f"auto/issue-{issue}"
     issue_body = lib.run(["gh", "issue", "view", str(issue), "--json", "body", "-q", ".body"]).stdout
 
-    prior_feedback = get_prior_feedback(issue) if retry > 0 else ""
+    prior_feedback = get_sent_back_feedback(issue) or (get_prior_feedback(issue) if retry > 0 else "")
 
     session = ""
-    if retry > 0:
+    if retry > 0 or prior_feedback:
         # Retries continue on the existing branch so commits accumulate
         # across attempts (needed for gate.py's oscillation check). Only
         # fall back to resetting from main if the branch doesn't exist yet.

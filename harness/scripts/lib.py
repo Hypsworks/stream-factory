@@ -34,11 +34,17 @@ for _stream in (sys.stdout, sys.stderr):
 # A relative Path here would silently re-resolve against whatever the
 # process's cwd happens to be at each file access.
 HARNESS_DIR = Path(os.environ.get("HARNESS_DIR", ".harness")).resolve()
+# With several repos, the stop button, daily limits and usage-limit pause are
+# shared, and run.py points this at the folder it was started in.
+SHARED_DIR = Path(os.environ.get("HARNESS_SHARED", HARNESS_DIR)).resolve()
+REPO_CONFIG = os.environ.get("HARNESS_REPO_CONFIG", "")
+REPO = Path(REPO_CONFIG).stem
 LOG_FILE = HARNESS_DIR / "log.jsonl"
-STATE_FILE = HARNESS_DIR / "state.json"
-HALT_FILE = HARNESS_DIR / "halt.lock"
+STATE_FILE = SHARED_DIR / "state.json"
+HALT_FILE = SHARED_DIR / "halt.lock"
 
 HARNESS_DIR.mkdir(parents=True, exist_ok=True)
+SHARED_DIR.mkdir(parents=True, exist_ok=True)
 # Keeps logs and state out of the target repo's commits without editing its own .gitignore.
 if not (HARNESS_DIR / ".gitignore").exists():
     (HARNESS_DIR / ".gitignore").write_text("*\n", encoding="utf-8")
@@ -206,6 +212,7 @@ def is_halted() -> bool:
 
 
 def halt_daemon(reason: str) -> None:
+    reason = f"{REPO}: {reason}" if REPO else reason
     HALT_FILE.write_text(reason, encoding="utf-8")
     log_event("halt", "-", {"reason": reason})
 
@@ -256,12 +263,12 @@ def get_counter(key: str) -> int:
 # --- per-stage cadence (independent intervals, survives restarts) ---
 
 def get_last_run(stage: str) -> float:
-    return _read_state().get(f"last_{stage}_ts", 0.0)
+    return _read_state().get(f"last_{REPO}{stage}_ts", 0.0)
 
 
 def set_last_run(stage: str) -> None:
     state = _read_state()
-    state[f"last_{stage}_ts"] = time.time()
+    state[f"last_{REPO}{stage}_ts"] = time.time()
     _write_state(state)
 
 
@@ -285,7 +292,9 @@ def set_retry_count(issue, n: int) -> None:
     run(["gh", "issue", "edit", str(issue), "--add-label", f"retry:{n}"])
 
 
-_STATES = ["triage", "ready", "in-progress", "in-review", "needs-human"]
+# How verify.py hands work to a person. build.py reads what they wrote after it.
+READY_NOTE = "Ready for you to merge"
+_STATES = ["triage", "ready", "in-progress", "in-review", "awaiting-merge", "needs-human"]
 
 
 def set_state_label(issue, new_state: str) -> None:
@@ -317,9 +326,13 @@ def is_test_file(path: str) -> bool:
 
 def load_config(path) -> dict[str, str]:
     """Parses the existing KEY=VALUE config.env format (kept as-is so the
-    file stays human-editable and compatible with the bash-era docs)."""
+    file stays human-editable and compatible with the bash-era docs).
+    While working on one of several repos, its own settings go on top."""
     config: dict[str, str] = {}
-    for raw_line in Path(path).read_text(encoding="utf-8").splitlines():
+    lines = Path(path).read_text(encoding="utf-8").splitlines()
+    if REPO_CONFIG:
+        lines += Path(REPO_CONFIG).read_text(encoding="utf-8").splitlines()
+    for raw_line in lines:
         line = raw_line.split("#", 1)[0].strip()
         if not line or "=" not in line:
             continue
@@ -330,6 +343,11 @@ def load_config(path) -> dict[str, str]:
 
 def cfg_int(config: dict, key: str) -> int:
     return int(config[key])
+
+
+def auto_merge(config: dict) -> bool:
+    """Only an explicit true merges without a person."""
+    return config.get("AUTO_MERGE", "").strip().lower() == "true"
 
 
 def cfg_bool(config: dict, key: str) -> bool:
