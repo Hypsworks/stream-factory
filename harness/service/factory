@@ -1,0 +1,13 @@
+#!/bin/bash
+# factory on | off | status   (run as root)
+LOCK=/home/factory/factory/.harness/halt.lock
+case "$1" in
+  on) systemctl is-active -q stream-factory || { rm -f "$LOCK"; systemctl reset-failed stream-factory 2>/dev/null; systemctl start stream-factory; sleep 2; } ;;
+  off) systemctl is-active -q stream-factory && echo "turned off by hand" > "$LOCK" ;;
+  status) ;;
+  *) echo "usage: factory on|off|status"; exit 2 ;;
+esac
+if [ -e "$LOCK" ]; then echo "The factory is OFF: $(cat "$LOCK")"
+elif systemctl is-active -q stream-factory; then echo "The factory is ON."
+else echo "The factory is OFF."; fi
+[ "$1" != status ] || journalctl -u stream-factory -n 200 --no-pager -o cat | grep -vE '^(OK|--- .* ---|no ready issues|nothing to triage|=== triage ===|)$' | tail -15

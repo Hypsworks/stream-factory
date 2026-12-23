@@ -59,6 +59,17 @@ the work waits for you to merge (or is merged), and 1 when it needs you for
 anything else. After 40 minutes it gives up through `halt.lock`. On Linux and
 macOS a second run from the same folder is refused.
 
+## Keep it running (Linux with systemd)
+`service/` has a systemd unit and a small `factory on|off|status` command. Check
+the user and the paths in both, then as root:
+```bash
+cp service/stream-factory.service /etc/systemd/system/ && cp service/factory /usr/local/bin/
+systemctl daemon-reload && systemctl enable stream-factory && factory on
+```
+It then builds whatever gets the `state:ready` label. When a limit stops it, it
+stays off, also after a restart, until `factory on`. While it is on, `--job` is
+refused. One agent or test run may take 30 minutes at most.
+
 ## Several repos
 Make one settings file per repo, `repos/<name>.env`, next to `config.env`:
 ```bash
@@ -119,8 +130,7 @@ issue (see below). It only labels: a person starts the work with `state:ready`.
 ## Stopping it
 Create `.harness/halt.lock` in the folder you started it from (`touch .harness/halt.lock`).
 A running agent is killed within about a second, and nothing is pushed or
-merged after that, apart from a merge already being sent to GitHub. A test
-run in progress finishes first. Delete the file and start `run.py` again to
+merged after that, apart from a merge already being sent to GitHub. Delete the file and start `run.py` again to
 pick up where it left off.
 
 ## Exit conditions (see config.env)

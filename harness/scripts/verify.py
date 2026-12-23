@@ -52,7 +52,7 @@ def detect_test_cmd() -> list[str] | None:
 def run_test_cmd(cmd: list[str] | None) -> tuple[bool, str]:
     if cmd is None:
         return False, "no test runner detected (checked package.json scripts.test, run_tests.sh and test_*.py)"
-    result = lib.run(cmd)
+    result = lib.run(cmd, until_halted=True)
     return result.returncode == 0, result.stdout + result.stderr
 
 
@@ -158,7 +158,7 @@ def pre_fix_test_output(base: str, branch: str, test_files: list[str]) -> str:
         if not Path(f).is_file():
             continue
         if f.endswith(".sh"):
-            result = lib.run(["bash", f])
+            result = lib.run(["bash", f], until_halted=True)
         elif f.endswith(".py"):
             # Dispatch through unittest (matching detect_test_cmd()'s own
             # convention) instead of `python f`, which only executes tests
@@ -167,10 +167,10 @@ def pre_fix_test_output(base: str, branch: str, test_files: list[str]) -> str:
             # otherwise just get imported, run zero assertions, and exit 0
             # with no output (issue #52).
             module = f[:-len(".py")].replace("\\", "/").replace("/", ".")
-            result = lib.run(["python", "-m", "unittest", module])
+            result = lib.run(["python", "-m", "unittest", module], until_halted=True)
         else:
             # Use the repo's own test runner; not every JavaScript repo has Jest.
-            result = lib.run(["npm", "test", "--", f] if detect_test_cmd() == ["npm", "test"] else ["npx", "jest", f])
+            result = lib.run(["npm", "test", "--", f] if detect_test_cmd() == ["npm", "test"] else ["npx", "jest", f], until_halted=True)
         chunks.append(f"--- {f} ---\n{result.stdout + result.stderr}")
 
     lib.run(["git", "checkout", branch, "--", "."])

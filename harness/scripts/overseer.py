@@ -78,7 +78,7 @@ def main() -> int:
             lib.halt_daemon(reason)
             return 0
 
-    lib.log_event("overseer_check", "-", {})
+    # Not logged: every 30 seconds it would push the verdicts out of _tail_log's reach.
     print("OK")
     return 0
 
