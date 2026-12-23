@@ -93,6 +93,16 @@ class CheckRejectRateTest(RejectRateTestBase):
         self.assertTrue(ok, reason)
 
 
+class AlwaysOnTest(RejectRateTestBase):
+    def test_a_quiet_round_leaves_the_log_alone(self):
+        _write_log(self.log_file, [])
+        with mock.patch.object(lib, "load_config", return_value={"MAX_DAILY_CYCLES": "9", "MAX_DAILY_CLAUDE_CALLS": "9",
+                               "REJECT_RATE_WINDOW": "3", "MAX_REJECT_RATE": "0.5", "HALT_ON_HUMAN_REOPEN": "false"}), \
+             mock.patch.object(lib, "reset_daily_counters_if_new_day"), mock.patch.object(lib, "get_counter", return_value=0):
+            self.assertEqual(overseer.main(), 0)
+        self.assertEqual(self.log_file.read_text(encoding="utf-8").strip(), "")
+
+
 class CheckHumanReopenTest(RejectRateTestBase):
     def _fake_run(self, states: dict[str, str]):
         def fake(cmd, **kwargs):

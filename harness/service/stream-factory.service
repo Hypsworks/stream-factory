@@ -1,0 +1,17 @@
+[Unit]
+Description=Stream Factory
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=factory
+WorkingDirectory=/home/factory/factory
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /opt/test-harness/harness/scripts/run.py
+# Exit code 1 means halt.lock or bad settings: stay off until a person looks.
+Restart=on-failure
+RestartPreventExitStatus=1
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target

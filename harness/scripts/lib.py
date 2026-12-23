@@ -64,8 +64,12 @@ def _kill_tree(proc: subprocess.Popen) -> None:
             pass
 
 
+MAX_RUN_SECONDS = 1800  # for one agent or test run, so one that hangs can't block everything
+
+
 def _run_until_halted(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
-    """Like subprocess.run, but ends within about a second of halt.lock appearing."""
+    """Like subprocess.run, but ends within about a second of halt.lock appearing, or after MAX_RUN_SECONDS."""
+    deadline = time.monotonic() + MAX_RUN_SECONDS
     if kwargs.pop("capture_output", False):
         kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     # Its own process group on POSIX, so _kill_tree reaches its children too.
@@ -76,9 +80,12 @@ def _run_until_halted(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
                 out, err = proc.communicate(timeout=1)
                 return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
             except subprocess.TimeoutExpired:
-                if is_halted():
+                late = time.monotonic() > deadline
+                if late or is_halted():
                     _kill_tree(proc)
                     out, err = proc.communicate()
+                    if late:
+                        err = f"{err or ''}\nstopped: took longer than {MAX_RUN_SECONDS // 60} minutes"
                     return subprocess.CompletedProcess(cmd, proc.returncode or 1, out, err)
     except BaseException:  # Ctrl+C must not leave the agent running either
         _kill_tree(proc)

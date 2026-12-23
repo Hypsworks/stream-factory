@@ -16,20 +16,25 @@ import lib  # noqa: E402
 import triage  # noqa: E402
 
 
-def issue(number, *labels):
-    return {"number": number, "title": "Bug", "body": "It breaks.", "labels": [{"name": n} for n in labels]}
+def issue(number, *labels, author="OWNER", **extra):
+    return {"number": number, "title": "Bug", "body": "It breaks.", "author_association": author,
+            "labels": [{"name": n} for n in labels], **extra}
 
 
 def answers(**likely):
     return json.dumps({"answers": {name: {"type": "noul", "noul": likely.get(name, 0.02)} for name in triage.RISKS}})
 
 
+LOW = ["--add-label", "risk:low,state:ready", "--remove-label", "state:triage"]
+HIGH = ["--add-label", "risk:high,state:triage"]
+
+
 class TriageTest(unittest.TestCase):
-    def triage(self, issues, *replies, gh_code=0, key="k"):
+    def triage(self, issues, *replies, gh_code=0, edit_code=0, key="k"):
         """Returns (exit code, labels set, logged events, requests sent to Jev)."""
-        gh = SimpleNamespace(returncode=gh_code, stdout=json.dumps(issues), stderr="")
+        gh = lambda cmd: SimpleNamespace(returncode=gh_code if cmd[1] == "api" else edit_code, stdout=json.dumps(issues), stderr="")
         replies = [r if isinstance(r, Exception) else io.BytesIO(r.encode()) for r in replies]
-        with mock.patch.object(lib, "run", return_value=gh) as run, \
+        with mock.patch.object(lib, "run", side_effect=gh) as run, \
              mock.patch.object(lib, "run_claude") as claude, \
              mock.patch.object(lib, "load_config", return_value={"TYPESAFE_API_KEY": key} if key else {}), \
              mock.patch.object(lib, "log_event") as log, \
@@ -38,25 +43,40 @@ class TriageTest(unittest.TestCase):
             code = triage.main()
         claude.assert_not_called()
         edits = [c.args[0][3:] for c in run.call_args_list if c.args[0][2] == "edit"]
+        self.comments = [c.args[0][3] for c in run.call_args_list if c.args[0][2] == "comment"]
         return code, edits, [c.args[0] for c in log.call_args_list], [c.args[0] for c in sent.call_args_list]
 
-    def test_labels_by_the_answers_and_never_starts_a_build(self):
+    def test_starts_low_risk_and_holds_the_rest(self):
         code, edits, events, sent = self.triage([issue(1), issue(2), issue(3)], answers(), answers(database=0.9), answers(sign_in=0.3))
         self.assertEqual((code, events), (0, ["triage_complete"] * 3))
-        self.assertEqual(edits, [["1", "--add-label", "risk:low"], ["2", "--add-label", "risk:high"], ["3", "--add-label", "risk:high"]])
+        self.assertEqual(edits, [["1", *LOW], ["2", *HIGH], ["3", *HIGH]])
+        self.assertEqual(self.comments, ["2", "3"])
         body = json.loads(sent[0].data)
         self.assertEqual(body["state"], {"request": {"title": "Bug", "body": "It breaks."}})
         self.assertEqual(set(body["questions"]), set(triage.RISKS))
+
+    def test_only_people_who_work_on_the_repo_can_start_work(self):
+        ignored = [issue(1, author="NONE"), issue(2, author="CONTRIBUTOR"), issue(3, pull_request={}), issue(4, "state:ready"),
+                   issue(5, "state:needs-human"), issue(6, "risk:low")]
+        self.assertEqual(self.triage(ignored), (0, [], [], []))
+        held = ["--add-label", "risk:low,state:triage"]
+        for waiting in (issue(1, "state:triage", author="NONE"), issue(1, "state:triage", "type:auto-detected")):
+            self.assertEqual(self.triage([waiting], answers())[1], [["1", *held]])
+        self.assertEqual(self.triage([issue(1, "enhancement", body=None)], answers())[1], [["1", *LOW]])
+
+    def test_failed_label_is_reported_without_a_comment(self):
+        code, _, events, _ = self.triage([issue(1)], answers(database=1), edit_code=1)
+        self.assertEqual((code, events, self.comments), (1, ["triage_infra_failure"], []))
 
     def test_no_answer_means_no_label_and_the_rest_carries_on(self):
         for bad in (OSError("offline"), "not json", "{}", '{"answers": {}}', '{"answers": null}', '{"answers": {"database": {"noul": null}}}'):
             with self.subTest(bad=bad):
                 code, edits, events, _ = self.triage([issue(1), issue(2)], bad, answers())
-                self.assertEqual((code, edits), (1, [["2", "--add-label", "risk:low"]]))
+                self.assertEqual((code, edits), (1, [["2", *LOW]]))
                 self.assertEqual(events, ["triage_infra_failure", "triage_complete"])
 
     def test_not_a_number_is_not_a_clear_no(self):
-        self.assertEqual(self.triage([issue(1)], answers(secrets=float("nan")))[1], [["1", "--add-label", "risk:high"]])
+        self.assertEqual(self.triage([issue(1)], answers(secrets=float("nan")))[1], [["1", *HIGH]])
 
     def test_nothing_is_sent_without_a_key_or_without_new_issues(self):
         self.assertEqual(self.triage([issue(1)], key=""), (1, [], ["triage_infra_failure"], []))

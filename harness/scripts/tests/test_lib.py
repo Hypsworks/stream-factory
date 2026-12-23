@@ -395,6 +395,12 @@ class HaltStopsRunningAgentTest(unittest.TestCase):
         time.sleep(0.5)
         self.assertEqual(ticks.stat().st_size, size, "the agent's child is still running")
 
+    def test_a_run_that_hangs_is_ended(self):
+        with mock.patch.object(lib, "MAX_RUN_SECONDS", 0):
+            result = lib.run([sys.executable, "-c", "import time; time.sleep(60)"], until_halted=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("took longer", result.stderr)
+
     def test_output_is_unchanged_without_a_stop(self):
         result = lib.run([sys.executable, "-c", "print('done')"], until_halted=True)
         self.assertEqual((result.returncode, result.stdout.strip()), (0, "done"))
