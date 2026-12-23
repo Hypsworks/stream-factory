@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
-"""Smoke test for triage.py's claude-CLI invocation (issue #40).
-
-Same rationale as test_scan.py: triage.py is a thin claude-CLI wrapper, so
-the one thing worth pinning down is that it hands the Triager prompt and
-the expected --allowedTools argv to lib.run.
-"""
+"""Tests for triage.py: Jev answers, the code decides, and a missing answer never counts as safe."""
 from __future__ import annotations
 
+import io
 import json
 import sys
 import unittest
@@ -24,109 +20,57 @@ def issue(number, *labels):
     return {"number": number, "title": "Bug", "body": "It breaks.", "labels": [{"name": n} for n in labels]}
 
 
-def gh_reply(cmd, issues=(issue(1, "state:triage"),)):
-    return SimpleNamespace(returncode=0, stdout=json.dumps(list(issues)) if cmd[2] == "list" else "risk:low\n", stderr="")
+def answers(**likely):
+    return json.dumps({"answers": {name: {"type": "noul", "noul": likely.get(name, 0.02)} for name in triage.RISKS}})
 
 
-class TriageClaudeInvocationTest(unittest.TestCase):
-    def test_passes_triager_prompt_and_allowed_tools(self):
-        calls = []
-
-        def fake_run(cmd, **kwargs):
-            if cmd[0] == "gh":
-                return gh_reply(cmd)
-            calls.append(cmd)
-            return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-        with mock.patch.object(lib, "run", side_effect=fake_run), \
-             mock.patch.object(lib, "bump_counter"), \
-             mock.patch.object(lib, "log_event"), \
-             mock.patch.object(lib, "is_halted", return_value=False):
-            rc = triage.main()
-
-        self.assertEqual(rc, 0)
-        self.assertEqual(len(calls), 1)
-        claude_cmd = calls[0]
-        self.assertEqual(claude_cmd[0], "claude")
-        self.assertEqual(claude_cmd[1], "-p")
-        expected_prompt = triage.PROMPTS_DIR.joinpath("triager.md").read_text(encoding="utf-8")
-        self.assertEqual(claude_cmd[2], expected_prompt)
-        self.assertEqual(claude_cmd[3:], ["--allowedTools", "Bash(gh:*),Read,Grep,Glob", "--output-format", "json", *lib.ISOLATION_FLAGS])
-
-    def test_halted_skips_claude_call(self):
-        fake_halt_file = mock.Mock()
-        fake_halt_file.read_text.return_value = "halted for testing"
-
-        with mock.patch.object(lib, "run") as mock_run, \
-             mock.patch.object(lib, "is_halted", return_value=True), \
-             mock.patch.object(lib, "HALT_FILE", fake_halt_file):
-            rc = triage.main()
-
-        self.assertEqual(rc, 0)
-        mock_run.assert_not_called()
-
-
-class TriageInfraFailureTest(unittest.TestCase):
-    """Tests for issue #51: triage.py used to log triage_complete
-    unconditionally, even when the claude CLI crashed or hit an
-    auth/rate-limit error. That left no signal in .harness/log.jsonl that
-    the Triager stage silently failed."""
-
-    def _fake_run(self, claude_returncode):
-        def _run(cmd, **kwargs):
-            if cmd[0] == "gh":
-                return gh_reply(cmd)
-            return SimpleNamespace(returncode=claude_returncode, stdout="", stderr="rate limited")
-        return _run
-
-    def test_nonzero_exit_logs_infra_failure_not_complete(self):
-        with mock.patch.object(lib, "run", side_effect=self._fake_run(1)), \
-             mock.patch.object(lib, "bump_counter"), \
-             mock.patch.object(lib, "log_event") as mock_log, \
-             mock.patch.object(lib, "is_halted", return_value=False):
-            rc = triage.main()
-
-        self.assertEqual(rc, 1)
-        logged_events = [c.args[0] for c in mock_log.call_args_list]
-        self.assertIn("triage_infra_failure", logged_events)
-        self.assertNotIn("triage_complete", logged_events)
-
-    def test_zero_exit_still_logs_complete(self):
-        with mock.patch.object(lib, "run", side_effect=self._fake_run(0)), \
-             mock.patch.object(lib, "bump_counter"), \
-             mock.patch.object(lib, "log_event") as mock_log, \
-             mock.patch.object(lib, "is_halted", return_value=False):
-            rc = triage.main()
-
-        self.assertEqual(rc, 0)
-        logged_events = [c.args[0] for c in mock_log.call_args_list]
-        self.assertIn("triage_complete", logged_events)
-        self.assertNotIn("triage_infra_failure", logged_events)
-
-
-class SkipTest(unittest.TestCase):
-    def triage(self, issues, gh_code=0):
-        """Returns (exit code, number of Claude calls, logged events)."""
-        def fake_run(cmd, **kwargs):
-            result = gh_reply(cmd, issues)
-            result.returncode = gh_code
-            return result
-
-        done = SimpleNamespace(returncode=0, stdout="", stderr="")
-        with mock.patch.object(lib, "run", side_effect=fake_run), \
-             mock.patch.object(lib, "run_claude", return_value=done) as claude, \
+class TriageTest(unittest.TestCase):
+    def triage(self, issues, *replies, gh_code=0, key="k"):
+        """Returns (exit code, labels set, logged events, requests sent to Jev)."""
+        gh = SimpleNamespace(returncode=gh_code, stdout=json.dumps(issues), stderr="")
+        replies = [r if isinstance(r, Exception) else io.BytesIO(r.encode()) for r in replies]
+        with mock.patch.object(lib, "run", return_value=gh) as run, \
+             mock.patch.object(lib, "run_claude") as claude, \
+             mock.patch.object(lib, "load_config", return_value={"TYPESAFE_API_KEY": key} if key else {}), \
              mock.patch.object(lib, "log_event") as log, \
-             mock.patch.object(lib, "is_halted", return_value=False):
+             mock.patch.object(lib, "is_halted", return_value=False), \
+             mock.patch.object(triage.urllib.request, "urlopen", side_effect=replies) as sent:
             code = triage.main()
-        return code, claude.call_count, [c.args for c in log.call_args_list]
+        claude.assert_not_called()
+        edits = [c.args[0][3:] for c in run.call_args_list if c.args[0][2] == "edit"]
+        return code, edits, [c.args[0] for c in log.call_args_list], [c.args[0] for c in sent.call_args_list]
 
-    def test_no_claude_call_when_nothing_is_waiting(self):
+    def test_labels_by_the_answers_and_never_starts_a_build(self):
+        code, edits, events, sent = self.triage([issue(1), issue(2), issue(3)], answers(), answers(database=0.9), answers(sign_in=0.3))
+        self.assertEqual((code, events), (0, ["triage_complete"] * 3))
+        self.assertEqual(edits, [["1", "--add-label", "risk:low"], ["2", "--add-label", "risk:high"], ["3", "--add-label", "risk:high"]])
+        body = json.loads(sent[0].data)
+        self.assertEqual(body["state"], {"request": {"title": "Bug", "body": "It breaks."}})
+        self.assertEqual(set(body["questions"]), set(triage.RISKS))
+
+    def test_no_answer_means_no_label_and_the_rest_carries_on(self):
+        for bad in (OSError("offline"), "not json", "{}", '{"answers": {}}', '{"answers": null}', '{"answers": {"database": {"noul": null}}}'):
+            with self.subTest(bad=bad):
+                code, edits, events, _ = self.triage([issue(1), issue(2)], bad, answers())
+                self.assertEqual((code, edits), (1, [["2", "--add-label", "risk:low"]]))
+                self.assertEqual(events, ["triage_infra_failure", "triage_complete"])
+
+    def test_not_a_number_is_not_a_clear_no(self):
+        self.assertEqual(self.triage([issue(1)], answers(secrets=float("nan")))[1], [["1", "--add-label", "risk:high"]])
+
+    def test_nothing_is_sent_without_a_key_or_without_new_issues(self):
+        self.assertEqual(self.triage([issue(1)], key=""), (1, [], ["triage_infra_failure"], []))
         for issues in ([], [issue(1, "state:triage", "risk:high")]):
-            self.assertEqual(self.triage(issues), (0, 0, []))
+            self.assertEqual(self.triage(issues), (0, [], [], []))
 
     def test_failed_issue_list_is_reported(self):
-        code, claude_calls, events = self.triage([], gh_code=1)
-        self.assertEqual((code, claude_calls, events[0][0]), (1, 0, "triage_infra_failure"))
+        self.assertEqual(self.triage([], gh_code=1), (1, [], ["triage_infra_failure"], []))
+
+    def test_halted_does_nothing(self):
+        with mock.patch.object(lib, "run") as run, mock.patch.object(lib, "HALT_FILE"), \
+             mock.patch.object(lib, "is_halted", return_value=True):
+            self.assertEqual(triage.main(), 0)
+        run.assert_not_called()
 
 
 if __name__ == "__main__":
