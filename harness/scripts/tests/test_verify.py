@@ -26,6 +26,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import gate  # noqa: E402
+import jev  # noqa: E402
 import lib  # noqa: E402
 import verify  # noqa: E402
 
@@ -678,6 +679,27 @@ class ReportTest(_MainPipelineTestBase):
         code, said = self.finish("true", '[{"context": "build", "state": "PENDING", "targetUrl": "u"}]')
         self.assertEqual((code, self.sleep.call_count), (1, 8))
         self.assertIsNone(self._gh_call("gh", "pr", "merge"))
+
+    def test_jevs_doubts_reach_the_reviewer_and_the_report_and_stop_self_merging(self):
+        with mock.patch.object(jev, "unmet", return_value={"It is blue": 0.1}) as asked, \
+             mock.patch.object(lib, "run_claude", return_value=SimpleNamespace(returncode=0, stdout=self.verdict_text, stderr="")) as claude:
+            code, said = self.finish("false")
+            self.assertEqual(code, 0)
+            self.assertIn("+fixed", asked.call_args.args[1])
+            self.assertIn("in both directions:\n- It is blue\n", claude.call_args.args[0])
+            self.assertIn("**Jev doubts this one, the reviewer does not:** It is blue", said)
+            code, said = self.finish("true")
+        self.assertEqual(code, 1)
+        self.assertIn("It is blue", said)
+        self.assertIsNone(self._gh_call("gh", "pr", "merge"))
+
+    def test_without_an_answer_from_jev_the_reviewer_decides(self):
+        with mock.patch.object(jev, "unmet", side_effect=OSError("offline")):
+            code, said = self.finish("true")
+        self.assertEqual(code, 0)
+        self.assertIn("Jev did not answer", said)
+        with mock.patch.object(jev, "unmet", return_value={}):
+            self.assertIn("Jev found every requirement met", self.finish("false")[1])
 
     def test_a_crash_is_explained(self):
         self.claude_returncode = 1

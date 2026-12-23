@@ -13,6 +13,9 @@ not by the Builder):
 - Test suite output for the SAME new/changed tests run against the
   PRE-FIX commit: {{PRE_FIX_TEST_OUTPUT}}
 - Gate check result (deterministic, already passed): {{GATE_RESULT}}
+- Requirements that a quick automated check doubts are met. It is often wrong,
+  in both directions:
+{{DOUBTS}}
 - Screenshots of the result, taken on this commit: {{SCREENSHOTS}}
 
 Checks, in order — fail fast on the first one that doesn't hold:
@@ -21,6 +24,8 @@ Checks, in order — fail fast on the first one that doesn't hold:
    REJECT with reason "tests don't discriminate before/after fix."
 2. Does the diff actually address the issue as described, with no
    unrelated scope creep?
+   Check each requirement of the issue in the code, one by one. For the
+   doubted ones, find the lines that meet it. If you can't, REJECT and name it.
 3. Does the current test run pass in full (not just the new tests)?
 4. Is there any sign of hardcoding the specific test's expected output
    rather than a general fix?

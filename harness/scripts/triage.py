@@ -7,13 +7,11 @@ from __future__ import annotations
 
 import json
 import sys
-import urllib.request
 from pathlib import Path
 
+import jev
 import lib
 
-API = "https://api.typesafe.ai/v1/systemone"
-MODEL = "jev-1.16.0"  # pinned: an alias can change its answers without warning
 # One plain yes/no question each. A yes means a person should look first.
 RISKS = {
     "database": "Does `request` ask for something that needs a new or changed database table or column?",
@@ -49,13 +47,7 @@ def starts_by_itself(issue: dict) -> bool:
 
 def ask(issue: dict, key: str) -> dict[str, float]:
     """How likely each risk is, from 0 to 1. Raises when there is no complete answer."""
-    payload = {"model": MODEL, "state": {"request": {"title": issue["title"], "body": issue["body"] or ""}},
-               "questions": {name: {"type": "noul", "instructions": text} for name, text in RISKS.items()}}
-    request = urllib.request.Request(API, json.dumps(payload).encode(), {
-        "Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": "stream-factory"})
-    with urllib.request.urlopen(request, timeout=30) as reply:
-        answers = json.load(reply)["answers"]
-    return {name: float(answers[name]["noul"]) for name in RISKS}
+    return jev.ask({"request": {"title": issue["title"], "body": issue["body"] or ""}}, RISKS, key)
 
 
 def main() -> int:
@@ -80,8 +72,6 @@ def main() -> int:
     for issue in waiting:
         number = str(issue["number"])
         try:
-            if not key:
-                raise ValueError("TYPESAFE_API_KEY is not set in config.env")
             answers = ask(issue, key)
         except (OSError, ValueError, KeyError, TypeError) as error:  # no answer is never a "no"
             lib.log_event("triage_infra_failure", number, {"detail": repr(error)[-2000:]})
@@ -102,7 +92,7 @@ def main() -> int:
         if risks and starts_by_itself(issue):
             lib.run(["gh", "issue", "comment", number, "--body",
                      f"Not started by itself, because it may involve: {reasons}. To start it anyway, add the `state:ready` label."])
-        lib.log_event("triage_complete", number, {"model": MODEL, "label": label, "answers": answers})
+        lib.log_event("triage_complete", number, {"model": jev.MODEL, "label": label, "answers": answers})
         print(f"issue {number}: {label} {reasons}")
     return 1 if failed else 0
 

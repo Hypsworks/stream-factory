@@ -127,6 +127,13 @@ comment and waits until you add `state:ready`.
   but a clear no to all of them makes it `risk:high`. The issue's title and text
   are sent to TypeSafe. It is a hint, not a safety check: it reads only the
   issue, not the code. The gate still blocks forbidden paths.
+- `scripts/jev.py` — the questions to Jev. Before the review, `verify.py` asks it
+  about each requirement of the issue: does the changed code meet it? Doubts go
+  to the reviewer, who must find the lines that prove them wrong, and into the
+  report. Work with an open doubt is never merged by itself. The changed code is
+  sent to TypeSafe. In a test with
+  planted mistakes it caught 26 of 32 and doubted 1 of 14 correct changes, so it
+  does not replace the reviewer.
 - `scripts/overseer.py` — reads `.harness/log.jsonl`, enforces global
   thresholds (including the human-reopen check), can write
   `.harness/halt.lock` to pause everything.
