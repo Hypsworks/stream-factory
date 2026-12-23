@@ -116,6 +116,13 @@ def main() -> int:
     after_sha = lib.run(["git", "rev-parse", "HEAD"]).stdout.strip()
     commits_made = after_sha != before_sha
 
+    if lib.is_halted():
+        # Nothing is pushed after a stop. The issue is rebuilt once halt.lock is removed.
+        lib.set_state_label(issue, "ready")
+        _back_to_main(issue)
+        print("BUILD STOPPED: halt.lock found, issue is back in the queue")
+        return 1
+
     if lib.usage_limited(claude_result):
         lib.set_state_label(issue, "ready")
         _back_to_main(issue)

@@ -66,6 +66,13 @@ issue (see below) — `risk:low` issues are auto-promoted to `state:ready`;
 - `.harness/log.jsonl` — append-only event log every script writes to.
 - `.harness/state.json` — running counters (daily cost, backlog size, etc).
 
+## Stopping it
+Create `.harness/halt.lock` in the target repo (`touch .harness/halt.lock`).
+A running agent is killed within about a second, and nothing is pushed or
+merged after that, apart from a merge already being sent to GitHub. A test
+run in progress finishes first. Delete the file and start `run.py` again to
+pick up where it left off.
+
 ## Exit conditions (see config.env)
 - `MAX_RETRIES` per issue before `state:needs-human`
 - `MAX_OPEN_AUTO_ISSUES` — Scanner stops filing once backlog this large

@@ -134,11 +134,13 @@ class BuildInfraFailureTest(unittest.TestCase):
         _git(self.repo_dir, "branch", "-M", "main")
 
     push_returncode = 0
+    pushes = 0
     claude_error = "rate limited"
 
     def _fake_run(self, claude_returncode, make_commit):
         def _run(cmd, **kwargs):
             if cmd[:2] == ["git", "push"]:
+                self.pushes += 1
                 return SimpleNamespace(returncode=self.push_returncode, stdout="", stderr="")
             if cmd[0] == "git":
                 return subprocess.run(cmd, cwd=self.repo_dir, text=True, capture_output=True)
@@ -198,6 +200,16 @@ class BuildInfraFailureTest(unittest.TestCase):
         self.assertIn("build_complete", logged_events)
         self.assertNotIn("build_infra_failure", logged_events)
 
+
+    def test_stopped_build_is_not_pushed(self):
+        # False: run_claude starts the agent. True: stopped while it worked.
+        with mock.patch.object(lib, "is_halted", side_effect=[False, True]):
+            rc, _, mock_label = self._run_build(claude_returncode=0, make_commit=True)
+
+        self.assertEqual(rc, 1)
+        self.assertEqual(mock_label.call_args_list[-1], mock.call("1", "ready"))
+        self.assertEqual(self.pushes, 0)
+        self.assertEqual(_current_branch(self.repo_dir), "main")
 
     def test_usage_limit_puts_the_issue_back_in_the_queue(self):
         self.claude_error = "You've hit your session limit \u00b7 resets 12pm (America/New_York)"

@@ -188,6 +188,11 @@ def main() -> int:
         if removed.returncode != 0:
             shutil.rmtree(workdir, ignore_errors=True)
 
+    if lib.is_halted():
+        # Still labelled in-review, so run.py verifies it again once halt.lock is removed.
+        print("VERIFY STOPPED: halt.lock found, nothing merged")
+        return 1
+
     if not gate_passed:
         lib.set_state_label(issue, "needs-human")
         lib.run(["gh", "issue", "comment", str(issue), "--body", f"REASON: gate check failed: {gate_reason}"])
@@ -220,6 +225,10 @@ def main() -> int:
         pr = created.stdout.strip() or branch
     else:
         lib.run(["gh", "pr", "comment", pr, "--body", "Auto-verified by the Verifier agent."])
+
+    if lib.is_halted():
+        print("VERIFY STOPPED: halt.lock found, nothing merged")
+        return 1
 
     merged = lib.run(["gh", "pr", "merge", branch, "--squash", "--delete-branch", "--match-head-commit", tested_sha])
     if merged.returncode != 0:

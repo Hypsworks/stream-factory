@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -45,7 +46,39 @@ if not STATE_FILE.exists():
     STATE_FILE.write_text(json.dumps({"daily_cycles": 0, "daily_claude_calls": 0, "date": ""}), encoding="utf-8")
 
 
-def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
+def _kill_tree(proc: subprocess.Popen) -> None:
+    """Kill proc and everything it started, so no agent keeps working after a stop."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def _run_until_halted(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
+    """Like subprocess.run, but ends within about a second of halt.lock appearing."""
+    if kwargs.pop("capture_output", False):
+        kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # Its own process group on POSIX, so _kill_tree reaches its children too.
+    proc = subprocess.Popen(cmd, start_new_session=os.name != "nt", **kwargs)
+    try:
+        while True:
+            try:
+                out, err = proc.communicate(timeout=1)
+                return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+            except subprocess.TimeoutExpired:
+                if is_halted():
+                    _kill_tree(proc)
+                    out, err = proc.communicate()
+                    return subprocess.CompletedProcess(cmd, proc.returncode or 1, out, err)
+    except BaseException:  # Ctrl+C must not leave the agent running either
+        _kill_tree(proc)
+        raise
+
+
+def run(cmd: list[str], until_halted: bool = False, **kwargs) -> subprocess.CompletedProcess:
     """subprocess.run wrapper: list-based args, text mode, never raises by
     default. Resolves cmd[0] via shutil.which() first -- with shell=False,
     Windows won't find e.g. npm (actually npm.cmd) by bare name the way a
@@ -64,7 +97,7 @@ def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
         cmd = [resolved, *cmd[1:]]
         if resolved.lower().endswith((".cmd", ".bat")):
             cmd = ["cmd.exe", "/c", *cmd]
-    return subprocess.run(cmd, **kwargs)
+    return (_run_until_halted if until_halted else subprocess.run)(cmd, **kwargs)
 
 
 def sync_main() -> str:
@@ -92,7 +125,9 @@ def usage_limited(result) -> bool:
 
 
 def run_claude(prompt: str, tools: str) -> subprocess.CompletedProcess:
-    result = run(["claude", "-p", prompt, "--allowedTools", tools])
+    if is_halted():
+        return subprocess.CompletedProcess(["claude"], 1, "", "stopped by halt.lock")
+    result = run(["claude", "-p", prompt, "--allowedTools", tools], until_halted=True)
     bump_counter("daily_claude_calls")
     if usage_limited(result):
         state = _read_state()

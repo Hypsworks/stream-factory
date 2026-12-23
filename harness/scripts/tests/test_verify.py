@@ -572,6 +572,13 @@ class MainNeverClaimsUnfinishedWorkTest(_MainPipelineTestBase):
         self.claude_returncode = 1
         self._assert_not_closed("needs-human")
 
+    def test_stop_during_review_or_before_merge_never_merges(self):
+        for checks in ([False, True], [False, False, True]):
+            with self.subTest(checks=checks), mock.patch.object(lib, "is_halted", side_effect=checks):
+                self._assert_not_closed(None)
+                self.assertIsNone(self._gh_call("gh", "pr", "merge"))
+                self.assertIsNone(self._gh_call("gh", "issue", "edit"))
+
     def test_usage_limit_leaves_the_issue_in_review(self):
         self.claude_returncode = 1
         self.verdict_text = "You've hit your session limit"
