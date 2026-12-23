@@ -1,4 +1,5 @@
 config.env
+harness/repos/
 *.pyc
 __pycache__/
 .harness/

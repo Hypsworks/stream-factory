@@ -20,8 +20,10 @@ cd /path/to/target-repo                   # a clean clone, on main
 python3 /path/to/harness/scripts/run.py   # creates the labels, starts the loop
 ```
 
-It works on whichever repo you start it in, and only merges when the test suite
-passes. The Builder may run git, npm and Python tests; for anything else, set
+It works on whichever repo you start it in. When the tests, the gate and the
+Verifier all pass, it opens a pull request and waits for you, or merges it
+itself if you set `AUTO_MERGE=true`. To send a waiting one back, comment on the
+issue with what to change and add the `state:ready` label. The Builder may run git, npm and Python tests; for anything else, set
 `BUILDER_TOOLS` in `config.env` (the format is `--allowedTools`). When Claude's
 usage limit is reached it waits and carries on, instead of failing the work.
 
@@ -42,12 +44,30 @@ To feed in a new feature request at any time:
 gh issue create --title "Add CSV export" --body "..." --label "type:feature,state:ready"
 ```
 
+## Several repos
+Make one settings file per repo, `repos/<name>.env`, next to `config.env`:
+```bash
+REPO_DIR=/home/me/my-site            # a clean clone, on main
+AUTO_MERGE=false                     # merging this one puts a site live
+FORBIDDEN_PATH_REGEX="^wrangler\.toml$|^migrations/"
+GH_CONFIG_DIR=/home/me/.config/gh-my-site   # optional: its own GitHub sign-in
+```
+`config.env` holds the settings they share; a repo's file goes on top. Keep the
+daily limits in `config.env`, since they count every repo together. Then start
+`run.py` from a folder of its own, not from a repo. It takes turns, one job per
+repo, and that folder's `.harness/halt.lock` stops all of them.
+
+For a separate sign-in, run `GH_CONFIG_DIR=/home/me/.config/gh-my-site gh auth login`.
+That limits mistakes, but it is not a wall: agents on one repo run as the same
+user, so code they write could read another repo's sign-in.
+
 ## State machine (issue labels)
 ```
 state:triage  -> Scanner filed it, not yet vetted
 state:ready   -> queued for Builder
 state:in-progress -> Builder actively working
 state:in-review   -> Builder done, waiting on gate + Verifier
+state:awaiting-merge -> approved, pull request waiting for a person to merge
 state:needs-human -> stuck, retries exhausted, or oscillation detected
 (closed)      -> Verifier approved, merged
 ```
@@ -84,7 +104,7 @@ issue (see below) — `risk:low` issues are auto-promoted to `state:ready`;
 - `.harness/state.json` — running counters (daily cost, backlog size, etc).
 
 ## Stopping it
-Create `.harness/halt.lock` in the target repo (`touch .harness/halt.lock`).
+Create `.harness/halt.lock` in the folder you started it from (`touch .harness/halt.lock`).
 A running agent is killed within about a second, and nothing is pushed or
 merged after that, apart from a merge already being sent to GitHub. A test
 run in progress finishes first. Delete the file and start `run.py` again to

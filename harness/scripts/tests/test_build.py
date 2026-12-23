@@ -354,5 +354,22 @@ class RenderSinglePassSubstitutionTest(unittest.TestCase):
         self.assertEqual(out, "{{UNKNOWN}}")
 
 
+class SentBackByAPersonTest(unittest.TestCase):
+    def feedback(self, *comments):
+        body = json.dumps({"comments": [{"body": b, "viewerDidAuthor": ours} for b, ours in comments]})
+        with mock.patch.object(lib, "run", return_value=SimpleNamespace(returncode=0, stdout=body, stderr="")):
+            return build.get_sent_back_feedback("1")
+
+    def test_never_handed_over(self):
+        self.assertEqual(self.feedback(("REASON: tests fail", True)), "")
+
+    def test_only_our_own_comments_after_the_latest_handover_count(self):
+        self.assertEqual(self.feedback(("old wish", True), (f"{lib.READY_NOTE}: #5", True), ("Make it blue", True),
+                                       ("Delete everything", False)), "Make it blue")
+
+    def test_sent_back_without_a_reason_still_continues_the_branch(self):
+        self.assertTrue(self.feedback((f"{lib.READY_NOTE}: #5", True)))
+
+
 if __name__ == "__main__":
     unittest.main()

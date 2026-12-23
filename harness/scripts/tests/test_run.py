@@ -137,11 +137,70 @@ class OverseerCrashTest(unittest.TestCase):
         with mock.patch.object(lib, "load_config", return_value={}), \
              mock.patch.object(run, "create_labels"), \
              mock.patch.object(run, "run_stage", return_value=SimpleNamespace(returncode=1)), \
-             mock.patch.object(lib, "is_halted", side_effect=[False, True, True]), \
+             mock.patch.object(lib, "is_halted", side_effect=[False, True, True, True]), \
              mock.patch.object(lib, "HALT_FILE"), \
              mock.patch.object(lib, "halt_daemon") as halt:
             self.assertEqual(run.main(), 1)
         halt.assert_called_once()
+
+
+class SeveralReposTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(self.root, ignore_errors=True))
+        (self.root / "repos").mkdir()
+        patcher = mock.patch.object(run, "REPOS_DIR", self.root / "repos")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def add(self, name, extra=""):
+        (self.root / name / ".git").mkdir(parents=True)
+        (self.root / "repos" / f"{name}.env").write_text(f"REPO_DIR={self.root / name}\n{extra}", encoding="utf-8")
+
+    def test_no_files_means_the_current_repo(self):
+        self.assertEqual(run.repo_targets(), [])
+
+    def test_each_repo_has_its_own_log_and_sign_in_but_shares_the_stop_button(self):
+        self.add("site", "GH_CONFIG_DIR=/x/gh-site\n")
+        self.add("tools")
+        with mock.patch.dict("os.environ"):
+            run.os.environ.pop("GH_CONFIG_DIR", None)
+            site, tools = run.repo_targets()
+        self.assertEqual((site["cwd"].name, tools["cwd"].name), ("site", "tools"))
+        self.assertEqual(site["env"]["HARNESS_DIR"], str(self.root / "site" / ".harness"))
+        self.assertEqual(site["env"]["HARNESS_SHARED"], tools["env"]["HARNESS_SHARED"])
+        self.assertEqual(site["env"]["GH_CONFIG_DIR"], str(Path("/x/gh-site")))
+        self.assertNotIn("GH_CONFIG_DIR", tools["env"])
+
+    def test_missing_clone_is_refused_at_the_start(self):
+        for text in ("", f"REPO_DIR={self.root / 'nope'}\n"):
+            (self.root / "repos" / "bad.env").write_text(text, encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                run.repo_targets()
+
+    def test_stop_between_repos_and_crashes_stop_everything(self):
+        targets = [{"cwd": Path("a"), "env": {}}, {"cwd": Path("b"), "env": {}}]
+        for code, halted, rounds in ((0, [False, False, True, True, True], 1), (1, [False, False, True, True, True], 1)):
+            with self.subTest(code=code), \
+                 mock.patch.object(sys, "argv", ["run.py"]), \
+                 mock.patch.object(lib, "load_config", return_value={}), \
+                 mock.patch.object(run, "repo_targets", return_value=targets), \
+                 mock.patch.object(lib, "bump_counter"), mock.patch.object(lib, "reset_daily_counters_if_new_day"), \
+                 mock.patch.object(lib, "is_halted", side_effect=halted), mock.patch.object(lib, "HALT_FILE"), \
+                 mock.patch.object(lib, "halt_daemon") as halt, \
+                 mock.patch.object(run.subprocess, "run", return_value=SimpleNamespace(returncode=code)) as sub:
+                self.assertEqual(run.main(), 1)
+                self.assertEqual([c.args[0][-1] for c in sub.call_args_list].count("--round"), rounds)
+                self.assertEqual(halt.called, code == 1)
+
+
+class TidyMergedTest(unittest.TestCase):
+    def test_clears_the_label_once_a_person_merged(self):
+        reply = SimpleNamespace(returncode=0, stdout='[{"number": 4}]')
+        with mock.patch.object(lib, "run", return_value=reply) as gh, mock.patch.object(lib, "log_event") as log:
+            run.tidy_merged()
+        self.assertEqual(gh.call_args_list[1].args[0], ["gh", "issue", "edit", "4", "--remove-label", "state:awaiting-merge"])
+        log.assert_called_once_with("closed_by_person", "4", {})
 
 
 class DueTest(unittest.TestCase):

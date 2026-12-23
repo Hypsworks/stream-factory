@@ -406,6 +406,19 @@ class HaltStopsRunningAgentTest(unittest.TestCase):
         run.assert_not_called()
 
 
+class RepoSettingsTest(unittest.TestCase):
+    def test_a_repos_settings_go_on_top_of_the_shared_ones(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shared, repo = Path(tmp, "config.env"), Path(tmp, "site.env")
+            shared.write_text("MAX_RETRIES=3\nAUTO_MERGE=true\n", encoding="utf-8")
+            repo.write_text("AUTO_MERGE=false\n", encoding="utf-8")
+            self.assertTrue(lib.auto_merge(lib.load_config(shared)))
+            with mock.patch.object(lib, "REPO_CONFIG", str(repo)):
+                config = lib.load_config(shared)
+        self.assertEqual(config, {"MAX_RETRIES": "3", "AUTO_MERGE": "false"})
+        self.assertFalse(lib.auto_merge(config))
+
+
 class RunClaudeTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

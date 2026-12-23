@@ -280,6 +280,15 @@ def main() -> int:
         print("VERIFY STOPPED: halt.lock found, nothing merged")
         return 1
 
+    if not lib.auto_merge(config):
+        lib.run(["gh", "issue", "comment", str(issue), "--body",
+                 f"{lib.READY_NOTE}: {pr if pr.startswith('http') else '#' + pr}\n\nThe checks passed and the reviewer approved. To send "
+                 "it back, comment here with what to change, then add the `state:ready` label."])
+        lib.set_state_label(issue, "awaiting-merge")
+        lib.log_event("verify_awaiting_merge", issue, {"pr": pr})
+        print("APPROVED, waiting for a person to merge")
+        return 0
+
     merged = lib.run(["gh", "pr", "merge", branch, "--squash", "--delete-branch", "--match-head-commit", tested_sha])
     if merged.returncode != 0:
         return stop(issue, "gh pr merge failed", (merged.stderr or merged.stdout or "").strip())
