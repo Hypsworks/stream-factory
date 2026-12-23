@@ -21,7 +21,9 @@ RISKS = {
     "hosting": "Does `request` ask to change a web address, hosting or deployment setting?",
     "deletes_data": "Does `request` ask to delete or overwrite data that people have already saved?",
     "security_problem": "Does `request` report a security problem?",
-    "agent_limits": "Does `request` ask to change what an automated coding agent may do, or a check that limits it?",
+    # About the goal, because most requests also tell the Builder what to leave alone.
+    "agent_freedom": "Is the goal of `request` to give an automated coding agent more freedom than it has now?",
+    "skips_check": "Is the goal of `request` to remove, skip or loosen an automated check or a review?",
 }
 # shortcut: anything but a clear no counts as a risk; tune on real requests once there are some
 CLEAR_NO = 0.3
