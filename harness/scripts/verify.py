@@ -193,6 +193,8 @@ def main() -> int:
         return stop(issue, "git worktree add failed", (worktree_add.stderr or worktree_add.stdout or "").strip())
 
     old_cwd = os.getcwd()
+    if Path("node_modules").is_dir():  # git leaves installed packages out of the new copy
+        os.symlink(Path("node_modules").resolve(), Path(workdir) / "node_modules", target_is_directory=True)
     os.chdir(workdir)
     tests_passed, test_output, verdict = False, "", None
     check_code, check_output, pictures = 0, "", {}

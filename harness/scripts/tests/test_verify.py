@@ -556,6 +556,22 @@ class MainNeverClaimsUnfinishedWorkTest(_MainPipelineTestBase):
         if label:
             self.assertIsNotNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", f"state:{label}"))
 
+    def test_installed_packages_are_there_for_the_tests_and_survive(self):
+        package = Path("node_modules/left/index.js")
+        package.parent.mkdir(parents=True)
+        package.write_text("ok", encoding="utf-8")
+        seen, run = [], self._fake_run
+
+        def watch(cmd, **kwargs):
+            if cmd == ["fake-tests"]:
+                seen.append(Path.cwd() != self.repo_dir.resolve() and package.is_file())
+            return run(cmd, **kwargs)
+
+        with mock.patch.object(self, "_fake_run", side_effect=watch):
+            self.assertEqual(self._run_main(), 0)
+        self.assertEqual(seen, [True])
+        self.assertTrue(package.is_file())
+
     def test_merge_that_did_not_happen(self):
         self.pr_state = "OPEN"
         self._assert_not_closed("needs-human")
