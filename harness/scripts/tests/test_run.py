@@ -14,6 +14,7 @@ daemon restart (see issue #37).
 """
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 import tempfile
@@ -61,19 +62,7 @@ class ExtractBranchTest(unittest.TestCase):
 
 class RunBuildStageTest(unittest.TestCase):
     def test_no_ready_issue_never_invokes_build_or_verify(self):
-        issue_result = SimpleNamespace(stdout="null\n", stderr="")
-        build_runner = mock.Mock()
-        verify_runner = mock.Mock()
-
-        run.run_build_stage(issue_result, build_runner, verify_runner)
-
-        build_runner.assert_not_called()
-        verify_runner.assert_not_called()
-
-    def test_empty_issue_list_output_never_invokes_build_or_verify(self):
-        # gh returns an empty string (not the literal "null") when the -q
-        # filter finds nothing to index into -- must be guarded too.
-        issue_result = SimpleNamespace(stdout="", stderr="")
+        issue_result = ""
         build_runner = mock.Mock()
         verify_runner = mock.Mock()
 
@@ -83,7 +72,7 @@ class RunBuildStageTest(unittest.TestCase):
         verify_runner.assert_not_called()
 
     def test_build_success_invokes_verify_with_issue_and_branch(self):
-        issue_result = SimpleNamespace(stdout="42\n", stderr="")
+        issue_result = "42"
         build_runner = mock.Mock(
             return_value=SimpleNamespace(returncode=0, stdout="cloning...\nauto/issue-42\n", stderr="")
         )
@@ -97,7 +86,7 @@ class RunBuildStageTest(unittest.TestCase):
     def test_build_failure_never_invokes_verify(self):
         # build_infra_failure or similar: build.py exits nonzero, so
         # extract_branch() returns None and verify.py must not run.
-        issue_result = SimpleNamespace(stdout="42\n", stderr="")
+        issue_result = "42"
         build_runner = mock.Mock(
             return_value=SimpleNamespace(returncode=1, stdout="", stderr="boom")
         )
@@ -109,7 +98,7 @@ class RunBuildStageTest(unittest.TestCase):
         verify_runner.assert_not_called()
 
     def test_build_success_but_no_branch_line_never_invokes_verify(self):
-        issue_result = SimpleNamespace(stdout="42\n", stderr="")
+        issue_result = "42"
         build_runner = mock.Mock(
             return_value=SimpleNamespace(returncode=0, stdout="", stderr="")
         )
@@ -120,22 +109,77 @@ class RunBuildStageTest(unittest.TestCase):
         verify_runner.assert_not_called()
 
 
+class WaitingTest(unittest.TestCase):
+    def gh(self, states, ready=()):
+        def reply(cmd):
+            if cmd[2] == "list":
+                return SimpleNamespace(returncode=0, stdout=json.dumps([{"number": n, "body": b} for n, b in ready]))
+            return SimpleNamespace(returncode=0, stdout=states.get(cmd[3], ""))
+        patcher = mock.patch.object(lib, "run", side_effect=reply)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_only_open_or_unreadable_issues_hold_it_back(self):
+        self.gh({"7": "CLOSED", "8": "OPEN", "9": "MERGED"})
+        self.assertEqual(run.waiting_for("Text\r\nAfter: #7, #8 and #404\r\nmore"), ["#8", "#404"])
+        self.assertEqual(run.waiting_for("after #7, #9"), [])
+        self.assertEqual(run.waiting_for("Look after #8.\nThe day after: 8"), [])
+
+    def test_oldest_first_and_waiting_ones_are_passed_over(self):
+        self.gh({"9": "OPEN"}, ready=[(12, ""), (9, "After: #9"), (10, "")])
+        self.assertEqual(run.next_issue("ready"), "10")
+        self.assertEqual(run.next_issue("ready", only="12"), "12")
+        self.assertEqual(run.next_issue("ready", only="9"), "")
+        self.assertEqual(run.next_issue("in-review", only="9"), "9")  # already built, so it is finished
+
+
+class RunJobTest(unittest.TestCase):
+    def job(self, args, statuses, code=0, halted=(False,) * 9):
+        targets = [{"cwd": Path("a"), "env": {"HARNESS_REPO_CONFIG": "/x/site.env"}}]
+        with mock.patch.object(run, "issue_status", side_effect=statuses), \
+             mock.patch.object(lib, "is_halted", side_effect=halted), mock.patch.object(lib, "HALT_FILE"), \
+             mock.patch.object(lib, "bump_counter"), mock.patch.object(lib, "reset_daily_counters_if_new_day"), \
+             mock.patch.object(lib, "run", return_value=SimpleNamespace(stdout="url")), \
+             mock.patch.object(run.time, "sleep"), \
+             mock.patch.object(run.subprocess, "run", return_value=SimpleNamespace(returncode=code)) as sub:
+            return run.run_job(args, {"LOOP_TICK_SECONDS": "1"}, targets), sub.call_count
+
+    def test_runs_until_a_person_is_needed(self):
+        self.assertEqual(self.job(["site", "7"], ["ready", "ready", "in-review", "awaiting-merge"]), (0, 3))
+        self.assertEqual(self.job(["site", "7"], ["ready", "needs-human"]), (1, 1))
+
+    def test_stops_when_it_cannot_start_crashes_or_is_halted(self):
+        self.assertEqual(self.job(["site", "7"], ["ready"], code=lib.CANT_START), (1, 1))
+        self.assertEqual(self.job(["site", "7"], ["ready"], code=1), (1, 1))
+        self.assertEqual(self.job(["site", "7"], ["ready"], halted=[False, True]), (1, 1))
+
+    def test_refuses_bad_input_before_working(self):
+        for args in (["site"], ["site", ""], ["site", "x"], ["nope", "7"], ["7"], []):
+            with self.subTest(args=args), self.assertRaises(SystemExit):
+                self.job(args, ["ready", "awaiting-merge"])
+        with self.assertRaises(SystemExit):
+            self.job(["site", "7"], ["triage"])
+        with self.assertRaises(SystemExit):
+            self.job(["site", "7"], ["ready"], halted=[True])
+
+
 class ResumeReviewTest(unittest.TestCase):
     def test_interrupted_review_is_finished_first(self):
         runner = mock.Mock()
-        self.assertTrue(run.resume_review(SimpleNamespace(stdout="7\n"), runner))
+        self.assertTrue(run.resume_review("7", runner))
         runner.assert_called_once_with("verify.py", "7", "auto/issue-7")
 
     def test_nothing_in_review(self):
         runner = mock.Mock()
-        self.assertFalse(run.resume_review(SimpleNamespace(stdout=""), runner))
+        self.assertFalse(run.resume_review("", runner))
         runner.assert_not_called()
 
 
 class OverseerCrashTest(unittest.TestCase):
     def test_crash_halts_the_loop(self):
-        with mock.patch.object(lib, "load_config", return_value={}), \
-             mock.patch.object(run, "create_labels"), \
+        with mock.patch.object(sys, "argv", ["run.py"]), \
+             mock.patch.object(lib, "load_config", return_value={}), \
+             mock.patch.object(run, "create_labels"), mock.patch.object(run, "repo_targets", return_value=[]), \
              mock.patch.object(run, "run_stage", return_value=SimpleNamespace(returncode=1)), \
              mock.patch.object(lib, "is_halted", side_effect=[False, True, True, True]), \
              mock.patch.object(lib, "HALT_FILE"), \

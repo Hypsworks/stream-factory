@@ -96,7 +96,7 @@ def main() -> int:
         # The issue keeps its state:ready label, so it is picked up once this is sorted out.
         lib.log_event("build_sync_failed", issue, {"detail": problem[-2000:]})
         print(f"BUILD SKIPPED: could not update main: {problem}")
-        return 1
+        return lib.CANT_START
 
     retry = lib.get_retry_count(issue)
     branch = f"auto/issue-{issue}"
