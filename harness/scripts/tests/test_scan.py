@@ -51,7 +51,7 @@ class ScanClaudeInvocationTest(unittest.TestCase):
         self.assertNotIn("{{MAX_OPEN_AUTO_ISSUES}}", prompt)
         self.assertEqual(
             claude_cmd[3:],
-            ["--allowedTools", "Bash(gh:*),Bash(git:*),Read,Grep,Glob"],
+            ["--allowedTools", "Bash(gh:*),Bash(git:*),Read,Grep,Glob", "--output-format", "json", *lib.ISOLATION_FLAGS],
         )
 
     def test_halted_skips_claude_call(self):

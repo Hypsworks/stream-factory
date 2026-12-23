@@ -124,10 +124,43 @@ def usage_limited(result) -> bool:
     return result.returncode != 0 and bool(_USAGE_LIMIT_RE.search((result.stdout or "") + (result.stderr or "")))
 
 
-def run_claude(prompt: str, tools: str) -> subprocess.CompletedProcess:
+def _log_claude_call(result, stage: str, issue: str) -> None:
+    """Log what the call cost, then leave only the agent's own text in result.stdout."""
+    try:
+        data = json.loads(result.stdout or "")
+    except json.JSONDecodeError:
+        return  # killed or failed before printing its JSON: no cost to read
+    if not isinstance(data, dict):
+        return
+    usage = data.get("usage") or {}
+    log_event("claude_call", issue, {
+        "stage": stage,
+        "session_id": data.get("session_id", ""),
+        "cost_usd": data.get("total_cost_usd", 0),
+        "turns": data.get("num_turns", 0),
+        "input_tokens": usage.get("input_tokens", 0),
+        "cache_write_tokens": usage.get("cache_creation_input_tokens", 0),
+        "cache_read_tokens": usage.get("cache_read_input_tokens", 0),
+        "output_tokens": usage.get("output_tokens", 0),
+    })
+    if isinstance(data.get("result"), str):
+        result.stdout = data["result"]
+
+
+# Without these, agents load the signed-in person's own plugins and claude.ai
+# connectors (Gmail, Drive...) and any .mcp.json in the target repo.
+ISOLATION_FLAGS = ["--setting-sources", "project", "--strict-mcp-config"]
+
+
+def run_claude(prompt: str, tools: str, stage: str, issue: str = "-", resume: str = "") -> subprocess.CompletedProcess:
     if is_halted():
         return subprocess.CompletedProcess(["claude"], 1, "", "stopped by halt.lock")
-    result = run(["claude", "-p", prompt, "--allowedTools", tools], until_halted=True)
+    cmd = ["claude", "-p", prompt, "--allowedTools", tools, "--output-format", "json", *ISOLATION_FLAGS]
+    result = run([*cmd, "--resume", resume] if resume else cmd, until_halted=True)
+    if resume and result.returncode != 0 and "No conversation found" in (result.stdout or "") + (result.stderr or ""):
+        # Claude Code deletes old sessions, and they only exist on the machine that ran them.
+        result = run(cmd, until_halted=True)
+    _log_claude_call(result, stage, issue)
     bump_counter("daily_claude_calls")
     if usage_limited(result):
         state = _read_state()
@@ -152,6 +185,20 @@ def log_event(event: str, issue: str, extra: dict | None = None) -> None:
     entry.update(extra or {})
     with LOG_FILE.open("a", encoding="utf-8") as f:
         f.write(json.dumps(entry) + "\n")
+
+
+def last_build_session(issue) -> str:
+    """Session id of the latest Builder call for this issue, or "" if there is none."""
+    if not LOG_FILE.exists():
+        return ""
+    for line in reversed(LOG_FILE.read_text(encoding="utf-8").splitlines()):
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if entry.get("event") == "claude_call" and entry.get("stage") == "build" and entry.get("issue") == str(issue):
+            return entry.get("session_id", "")
+    return ""
 
 
 def is_halted() -> bool:

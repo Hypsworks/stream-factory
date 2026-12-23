@@ -484,6 +484,7 @@ class MainApproveTest(_MainPipelineTestBase):
         self.assertIsNotNone(merge_call)
         close_call = self._gh_call("gh", "issue", "close", self.issue)
         self.assertIsNotNone(close_call)
+        self.assertIsNotNone(self._gh_call("gh", "issue", "edit", self.issue, "--remove-label", "state:in-review"))
 
 
 class MainApproveExistingPrTest(_MainPipelineTestBase):

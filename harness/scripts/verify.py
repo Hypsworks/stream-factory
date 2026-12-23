@@ -180,7 +180,8 @@ def main() -> int:
             }
             template = PROMPTS_DIR.joinpath("verifier.md").read_text(encoding="utf-8")
             verdict = lib.run_claude(
-                render(template, values), "Bash(git diff:*),Bash(git log:*),Bash(git show:*),Read,Grep,Glob"
+                render(template, values), "Bash(git diff:*),Bash(git log:*),Bash(git show:*),Read,Grep,Glob",
+                "verify", issue,
             )
     finally:
         os.chdir(old_cwd)
@@ -239,6 +240,7 @@ def main() -> int:
         return stop(issue, "merge not confirmed", f"pull request {pr} is {pr_state or 'unknown'}")
 
     lib.run(["gh", "issue", "close", str(issue), "--comment", "Auto-verified and merged."])
+    lib.run(["gh", "issue", "edit", str(issue), "--remove-label", "state:in-review"])
     lib.log_event("verify_approve", issue, {})
     print("APPROVED")
     return 0
