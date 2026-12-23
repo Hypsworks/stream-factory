@@ -274,6 +274,27 @@ class PreFixTestOutputPythonDiscoveryStyleTest(unittest.TestCase):
         self.assertIn("Ran 1 test", output)
 
 
+class PreFixJavaScriptRunnerTest(unittest.TestCase):
+    def _command_for(self, detected):
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with mock.patch.object(lib, "run", side_effect=fake_run), \
+             mock.patch.object(verify, "detect_test_cmd", return_value=detected), \
+             mock.patch.object(Path, "is_file", return_value=True):
+            verify.pre_fix_test_output("base", "fix", ["a.test.js"])
+        return next(c for c in calls if c[0] != "git")
+
+    def test_uses_the_repos_own_test_script(self):
+        self.assertEqual(self._command_for(["npm", "test"]), ["npm", "test", "--", "a.test.js"])
+
+    def test_falls_back_to_jest(self):
+        self.assertEqual(self._command_for(None), ["npx", "jest", "a.test.js"])
+
+
 class ChangedTestFilesFalsePositiveTest(unittest.TestCase):
     """changed_test_files must not treat a file that merely contains "test"
     or "spec" as a substring (e.g. latest_prices.py) as a test file (issue

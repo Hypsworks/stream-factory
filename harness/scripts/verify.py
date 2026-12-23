@@ -131,7 +131,8 @@ def pre_fix_test_output(base: str, branch: str, test_files: list[str]) -> str:
             module = f[:-len(".py")].replace("\\", "/").replace("/", ".")
             result = lib.run(["python", "-m", "unittest", module])
         else:
-            result = lib.run(["npx", "jest", f])
+            # Use the repo's own test runner; not every JavaScript repo has Jest.
+            result = lib.run(["npm", "test", "--", f] if detect_test_cmd() == ["npm", "test"] else ["npx", "jest", f])
         chunks.append(f"--- {f} ---\n{result.stdout + result.stderr}")
 
     lib.run(["git", "checkout", branch, "--", "."])
