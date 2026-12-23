@@ -424,6 +424,7 @@ class RunClaudeTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         for name, value in (("LOG_FILE", Path(tmp.name, "log.jsonl")), ("HALT_FILE", Path(tmp.name, "halt.lock")),
+                            ("CONFIG_FILE", Path(tmp.name, "config.env")),
                             ("bump_counter", mock.Mock()), ("_write_state", mock.Mock())):
             patcher = mock.patch.object(lib, name, value)
             patcher.start()
@@ -437,6 +438,7 @@ class RunClaudeTest(unittest.TestCase):
 
     def reply(self, text, session="s1"):
         return json.dumps({"result": text, "session_id": session, "total_cost_usd": 0.25, "num_turns": 3,
+                           "modelUsage": {"claude-x": {}},
                            "usage": {"input_tokens": 1, "cache_creation_input_tokens": 2,
                                      "cache_read_input_tokens": 3, "output_tokens": 4}})
 
@@ -446,6 +448,7 @@ class RunClaudeTest(unittest.TestCase):
         self.assertEqual(result.stdout, "VERDICT: APPROVE")
         entry = json.loads(lib.LOG_FILE.read_text(encoding="utf-8"))
         self.assertEqual((entry["event"], entry["stage"], entry["issue"]), ("claude_call", "verify", "7"))
+        self.assertEqual(entry["model"], "claude-x")
         self.assertEqual((entry["cost_usd"], entry["cache_read_tokens"], entry["output_tokens"]), (0.25, 3, 4))
 
     def test_usage_limit_inside_the_json_is_still_noticed(self):
@@ -457,6 +460,13 @@ class RunClaudeTest(unittest.TestCase):
         for resume in ("", "old"):
             _, cmds = self.call((0, self.reply("ok"), ""), stage="build", resume=resume)
             self.assertIn("--setting-sources project --strict-mcp-config", " ".join(cmds[0]))
+
+    def test_uses_the_model_from_the_settings(self):
+        _, cmds = self.call((0, self.reply("ok"), ""), stage="build")
+        self.assertNotIn("--model", cmds[0])
+        lib.CONFIG_FILE.write_text("CLAUDE_MODEL=claude-x  # note\n", encoding="utf-8")
+        _, cmds = self.call((0, self.reply("ok"), ""), stage="build", resume="old")
+        self.assertEqual(cmds[0][-4:], ["--model", "claude-x", "--resume", "old"])
 
     def test_expired_session_starts_a_new_one(self):
         result, cmds = self.call((1, "", "No conversation found with session ID: old"),

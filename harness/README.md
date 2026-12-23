@@ -12,6 +12,7 @@ one Overseer circuit breaker, coordinated through GitHub Issue labels.
 - Python 3.10+
 - `gh` CLI, authenticated, run from inside the target repo
 - `claude` CLI (Claude Code), authenticated
+- For the Triager only: a TypeSafe API key in `config.env`
 
 ## Setup
 ```bash
@@ -24,7 +25,7 @@ It works on whichever repo you start it in. When the tests, the gate and the
 Verifier all pass, it opens a pull request and waits for you, or merges it
 itself if you set `AUTO_MERGE=true`. To send a waiting one back, comment on the
 issue with what to change and add the `state:ready` label. The Builder may run git, npm and Python tests; for anything else, set
-`BUILDER_TOOLS` in `config.env` (the format is `--allowedTools`). When Claude's
+`BUILDER_TOOLS` in `config.env`, where `CLAUDE_MODEL` also picks the model (the format is `--allowedTools`). When Claude's
 usage limit is reached it waits and carries on, instead of failing the work.
 
 If the target repo's `package.json` has a `check` script, it runs on the changed
@@ -87,8 +88,7 @@ state:needs-human -> stuck, retries exhausted, or oscillation detected
 ```
 Plus a `retry:N` label tracking attempt count per issue, and a
 `risk:low`/`risk:high` label the Triager applies to every `state:triage`
-issue (see below) — `risk:low` issues are auto-promoted to `state:ready`;
-`risk:high` ones are left at `state:triage` for a human to promote.
+issue (see below). It only labels: a person starts the work with `state:ready`.
 
 ## Files
 - `prompts/*.md` — the actual instructions given to each agent. Only the
@@ -99,20 +99,19 @@ issue (see below) — `risk:low` issues are auto-promoted to `state:ready`;
 - `scripts/gate.py` — deterministic pre-checks (no LLM). Must pass before
   the Verifier agent is even invoked. Importable (`check_gate()`) or
   runnable standalone.
-- `scripts/scan.py`, `triage.py`, `build.py`, `verify.py`, `tune.py` —
+- `scripts/scan.py`, `build.py`, `verify.py`, `tune.py` —
   one `claude -p` call each, scoped to a single job.
-- `scripts/triage.py` — classifies each `state:triage` issue's risk
-  (`risk:low`/`risk:high`) and auto-promotes `risk:low` ones to
-  `state:ready`. `risk:high` issues (anything touching agent tool
-  permissions, `FORBIDDEN_PATH_REGEX`, or the gate/overseer safety
-  checks themselves) are left for a human to review and promote.
-  Claude is only called when an unclassified issue is waiting.
+- `scripts/triage.py` — asks Jev (TypeSafe) a few yes/no questions about each
+  new `state:triage` issue, such as "does it need a database change?". Anything
+  but a clear no to all of them makes it `risk:high`. The issue's title and text
+  are sent to TypeSafe. It is a hint, not a safety check: it reads only the
+  issue, not the code. The gate still blocks forbidden paths.
 - `scripts/overseer.py` — reads `.harness/log.jsonl`, enforces global
   thresholds (including the human-reopen check), can write
   `.harness/halt.lock` to pause everything.
 - `scripts/run.py` — the daemon loop tying it all together.
 - `.harness/log.jsonl` — append-only event log every script writes to.
-  Each `claude_call` entry has the stage, issue, session, tokens and
+  Each `claude_call` entry has the stage, model, issue, session, tokens and
   `cost_usd` (Claude Code's estimate at API prices). Calls killed by
   `halt.lock` report no cost.
 - `.harness/state.json` — running counters (daily cost, backlog size, etc).

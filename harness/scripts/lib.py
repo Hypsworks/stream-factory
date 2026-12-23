@@ -39,6 +39,7 @@ HARNESS_DIR = Path(os.environ.get("HARNESS_DIR", ".harness")).resolve()
 SHARED_DIR = Path(os.environ.get("HARNESS_SHARED", HARNESS_DIR)).resolve()
 REPO_CONFIG = os.environ.get("HARNESS_REPO_CONFIG", "")
 REPO = Path(REPO_CONFIG).stem
+CONFIG_FILE = Path(__file__).resolve().parent.parent / "config.env"
 LOG_FILE = HARNESS_DIR / "log.jsonl"
 STATE_FILE = SHARED_DIR / "state.json"
 HALT_FILE = SHARED_DIR / "halt.lock"
@@ -144,6 +145,7 @@ def _log_claude_call(result, stage: str, issue: str) -> None:
     usage = data.get("usage") or {}
     log_event("claude_call", issue, {
         "stage": stage,
+        "model": ",".join(data.get("modelUsage") or {}),
         "session_id": data.get("session_id", ""),
         "cost_usd": data.get("total_cost_usd", 0),
         "turns": data.get("num_turns", 0),
@@ -165,6 +167,9 @@ def run_claude(prompt: str, tools: str, stage: str, issue: str = "-", resume: st
     if is_halted():
         return subprocess.CompletedProcess(["claude"], 1, "", "stopped by halt.lock")
     cmd = ["claude", "-p", prompt, "--allowedTools", tools, "--output-format", "json", *ISOLATION_FLAGS]
+    model = load_config(CONFIG_FILE).get("CLAUDE_MODEL") if CONFIG_FILE.exists() else ""
+    if model:
+        cmd += ["--model", model]
     result = run([*cmd, "--resume", resume] if resume else cmd, until_halted=True)
     if resume and result.returncode != 0 and "No conversation found" in (result.stdout or "") + (result.stderr or ""):
         # Claude Code deletes old sessions, and they only exist on the machine that ran them.
