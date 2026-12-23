@@ -18,10 +18,7 @@ def main() -> int:
 
     prompt = PROMPTS_DIR.joinpath("triager.md").read_text(encoding="utf-8")
 
-    result = lib.run(
-        ["claude", "-p", prompt, "--allowedTools", "Bash(gh:*),Read,Grep,Glob"]
-    )
-    lib.bump_counter("daily_claude_calls")
+    result = lib.run_claude(prompt, "Bash(gh:*),Read,Grep,Glob")
 
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()

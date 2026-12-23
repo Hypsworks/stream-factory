@@ -25,15 +25,10 @@ Instructions:
    oversized diff does NOT get a retry: it goes straight to needs-human on
    the spot. If the full fix would exceed the budget, implement only the
    smallest piece that resolves the issue and note the remaining scope in
-   the PR body rather than including it in the diff.
+   the commit message rather than including it in the diff.
 6. Commit your changes with a message referencing #{{ISSUE_NUMBER}}.
-7. Push the branch and open a pull request linking to the issue:
-   `git push -u origin {{BRANCH_NAME}}`, then
-   `gh pr create --head {{BRANCH_NAME}} --base main --title "<concise title>" --body "Fixes #{{ISSUE_NUMBER}}\n\n<summary of the change>"`.
-   Use "Fixes #{{ISSUE_NUMBER}}" (or "Closes #") verbatim in the body so
-   GitHub links the PR to the issue. If a PR for this branch already
-   exists (e.g. an earlier retry opened one), do not open a second one.
 
-You do not close the issue and you do not merge the PR. A separate Verifier
+Do not push or open a pull request: the harness does both after its checks
+pass. You do not close the issue and you do not merge the PR. A separate Verifier
 will check your work independently. When done, stop — do not mark anything
 as verified or complete yourself.
