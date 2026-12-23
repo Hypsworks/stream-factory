@@ -208,18 +208,33 @@ def log_event(event: str, issue: str, extra: dict | None = None) -> None:
         f.write(json.dumps(entry) + "\n")
 
 
-def last_build_session(issue) -> str:
-    """Session id of the latest Builder call for this issue, or "" if there is none."""
-    if not LOG_FILE.exists():
-        return ""
-    for line in reversed(LOG_FILE.read_text(encoding="utf-8").splitlines()):
+def issue_events(issue) -> list[dict]:
+    """Everything logged about this issue, oldest first."""
+    entries = []
+    for line in LOG_FILE.read_text(encoding="utf-8").splitlines() if LOG_FILE.exists() else []:
         try:
             entry = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if entry.get("event") == "claude_call" and entry.get("stage") == "build" and entry.get("issue") == str(issue):
-            return entry.get("session_id", "")
-    return ""
+        if entry.get("issue") == str(issue):
+            entries.append(entry)
+    return entries
+
+
+def last_build_session(issue) -> str:
+    """Session id of the latest Builder call for this issue, or "" if there is none."""
+    builds = [e for e in issue_events(issue) if e.get("event") == "claude_call" and e.get("stage") == "build"]
+    return builds[-1].get("session_id", "") if builds else ""
+
+
+def ask_person(issue, what: str, detail: str) -> None:
+    """Hand the issue to a person, and say on it what happened and what they can do."""
+    set_state_label(issue, "needs-human")
+    fence = "`" * 8  # longer than any the detail is likely to contain
+    shown = f"\n\n{fence}\n{detail.strip()[-1500:]}\n{fence}" if detail.strip() else ""
+    run(["gh", "issue", "comment", str(issue), "--body",
+         f"**Stopped: this needs a person.** {what}{shown}\n\nNothing was merged. To try again, comment with what to "
+         "change (if anything) and add the `state:ready` label."])
 
 
 def is_halted() -> bool:

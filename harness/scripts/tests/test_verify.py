@@ -628,6 +628,62 @@ class AskBeforeMergingTest(_MainPipelineTestBase):
         self.assertIsNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", "state:awaiting-merge"))
 
 
+class ReportTest(_MainPipelineTestBase):
+    """Whatever happens, the issue says so."""
+    existing_pr_num = "5"
+    retry_label = ""
+    verdict_text = "VERDICT: APPROVE"
+    checks = "[]"
+
+    def _fake_run(self, cmd, **kwargs):
+        if "statusCheckRollup" in cmd:
+            return SimpleNamespace(returncode=0, stdout=self.checks, stderr="")
+        return super()._fake_run(cmd, **kwargs)
+
+    def finish(self, auto_merge, checks="[]", events=()):
+        self.auto_merge, self.checks, self.gh_calls = auto_merge, checks, []
+        with mock.patch.object(lib, "issue_events", return_value=list(events)), mock.patch.object(verify.time, "sleep") as self.sleep:
+            code = self._run_main()
+        return code, "\n".join(c[-1] for c in self.gh_calls if c[:3] == ["gh", "issue", "comment"])
+
+    def test_finished_work_says_what_why_and_what_it_took(self):
+        events = [{"event": "claude_call", "stage": "build", "model": "m1", "cost_usd": 0.5},
+                  {"event": "build_complete", "report": "### What changed\nOld try"},
+                  {"event": "claude_call", "stage": "build", "model": "m1", "cost_usd": 0.25},
+                  {"event": "build_complete", "report": "### What changed\nA new page"},
+                  {"event": "claude_call", "stage": "verify", "cost_usd": 0.1}]
+        for auto_merge, start in (("false", lib.READY_NOTE), ("true", "Done and merged: #5")):
+            with self.subTest(auto_merge=auto_merge):
+                code, said = self.finish(auto_merge, events=events)
+                self.assertEqual(code, 0)
+                self.assertTrue(said.startswith(start), said)
+                for part in ("A new page", "`file.txt` (+1 −1)", "2 tries with m1", "$0.85"):
+                    self.assertIn(part, said)
+                self.assertNotIn("Old try", said)
+
+    def test_without_the_builders_words_the_commits_are_used(self):
+        self.assertIn("fix\n", self.finish("false")[1])
+
+    def test_failed_outside_check_is_shown_and_never_merged_by_itself(self):
+        checks = '[{"name": "Cloudflare", "conclusion": "FAILURE", "detailsUrl": "https://x"}, {"name": "ok", "conclusion": "SUCCESS"}]'
+        code, said = self.finish("false", checks)
+        self.assertEqual(code, 0)
+        self.assertIn("Failed outside the factory: [Cloudflare](https://x)", said)
+        code, said = self.finish("true", checks)
+        self.assertEqual(code, 1)
+        self.assertIn("[Cloudflare](https://x)", said)
+        self.assertIsNone(self._gh_call("gh", "pr", "merge"))
+
+    def test_waits_for_a_running_check_but_not_forever(self):
+        code, said = self.finish("true", '[{"context": "build", "state": "PENDING", "targetUrl": "u"}]')
+        self.assertEqual((code, self.sleep.call_count), (1, 8))
+        self.assertIsNone(self._gh_call("gh", "pr", "merge"))
+
+    def test_a_crash_is_explained(self):
+        self.claude_returncode = 1
+        self.assertIn("needs a person", self.finish("false")[1])
+
+
 class RepoCheckTest(_MainPipelineTestBase):
     """A repo's own "check" script (such as opening an overlay in a browser)
     must be able to block a merge, and its pictures must reach the reviewer."""

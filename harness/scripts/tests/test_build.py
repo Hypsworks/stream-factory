@@ -154,6 +154,8 @@ class BuildInfraFailureTest(unittest.TestCase):
                     _git(self.repo_dir, "add", ".")
                     _git(self.repo_dir, "commit", "-q", "-m", "builder commit")
                 return SimpleNamespace(returncode=claude_returncode, stdout="", stderr=self.claude_error)
+            if cmd[:3] == ["gh", "issue", "comment"]:
+                self.said = cmd[-1]
             # gh issue edit/comment, git push (no remote configured in this
             # throwaway repo) -- none of these are asserted on here.
             return SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -179,6 +181,14 @@ class BuildInfraFailureTest(unittest.TestCase):
         logged_events = [c.args[0] for c in mock_log.call_args_list]
         self.assertIn("build_infra_failure", logged_events)
         self.assertNotIn("build_complete", logged_events)
+
+    def test_failures_are_explained_on_the_issue(self):
+        self.claude_error = "no network"
+        self._run_build(claude_returncode=1, make_commit=False)
+        self.assertIn("no network", self.said)
+        self.push_returncode = 1
+        self._run_build(claude_returncode=0, make_commit=True)
+        self.assertIn("could not be sent to GitHub", self.said)
 
     def test_zero_exit_but_no_commits_routes_to_needs_human(self):
         # claude can exit 0 having decided to make no changes at all --

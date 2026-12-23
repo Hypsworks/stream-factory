@@ -165,7 +165,8 @@ def main() -> int:
                 "detail": detail[-2000:],
             },
         )
-        lib.set_state_label(issue, "needs-human")
+        lib.ask_person(issue, "The Builder stopped with an error." if claude_result.returncode != 0
+                       else "The Builder finished without changing anything. This is what it said:", detail)
         _back_to_main(issue)
         print(f"BUILD FAILED: claude exited {claude_result.returncode}, commits_made={commits_made}")
         return 1
@@ -174,13 +175,13 @@ def main() -> int:
     if push.returncode != 0:
         detail = (push.stderr or push.stdout or "").strip()
         lib.log_event("build_push_failed", issue, {"branch": branch, "detail": detail[-2000:]})
-        lib.set_state_label(issue, "needs-human")
+        lib.ask_person(issue, "The work was done, but could not be sent to GitHub.", detail)
         _back_to_main(issue)
         print(f"BUILD FAILED: git push failed: {detail}")
         return 1
 
     lib.set_state_label(issue, "in-review")
-    lib.log_event("build_complete", issue, {"branch": branch, "retry": str(retry)})
+    lib.log_event("build_complete", issue, {"branch": branch, "retry": str(retry), "report": (claude_result.stdout or "").strip()[-4000:]})
 
     _back_to_main(issue)
 

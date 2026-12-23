@@ -35,3 +35,14 @@ Do not push or open a pull request: the harness does both after its checks
 pass. You do not close the issue and you do not merge the PR. A separate Verifier
 will check your work independently. When done, stop — do not mark anything
 as verified or complete yourself.
+
+Your last message is posted on the issue, for the person who asked. Describe
+the whole change, not only this attempt, in plain words and without code,
+under exactly these headings:
+
+### What changed
+### Why it was done this way
+### Good to know
+(limits, anything left out, anything you could not test; "Nothing" if so)
+
+If you could not finish, say under "What changed" what stopped you.

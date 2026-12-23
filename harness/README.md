@@ -45,6 +45,12 @@ To feed in a new feature request at any time:
 gh issue create --title "Add CSV export" --body "..." --label "type:feature,state:ready"
 ```
 
+## What you find on the issue
+Every job ends with a comment. Finished work gets a report: what changed, why,
+what to know, what was checked, the files, and the model and cost. It also warns
+when a check outside the factory fails, such as a Cloudflare test build; such work
+is never merged by itself. Stopped work says what went wrong and how to try again.
+
 ## Work in order
 Put a line like `After: #7, #12` in an issue and it waits until those are closed.
 The rest of the queue carries on, oldest first.
