@@ -132,7 +132,7 @@ comment and waits until you add `state:ready`.
   to the reviewer, who must find the lines that prove them wrong, and into the
   report. Work with an open doubt is never merged by itself. The changed code is
   sent to TypeSafe. In a test with
-  planted mistakes it caught 26 of 32 and doubted 1 of 14 correct changes, so it
+  planted mistakes it caught 26 of 32 and doubted 1 of 10 correct changes, so it
   does not replace the reviewer.
 - `scripts/overseer.py` — reads `.harness/log.jsonl`, enforces global
   thresholds (including the human-reopen check), can write
