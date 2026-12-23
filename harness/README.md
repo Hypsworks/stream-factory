@@ -1,4 +1,4 @@
-# Autonomous Repo Harness
+# Stream Factory
 
 **Experimental.** So far it has only run on its own code. The Builder can run
 tests, so it can run any code it writes: use a throwaway machine or container,
@@ -23,6 +23,13 @@ It works on whichever repo you start it in, and only merges when the test suite
 passes. The Builder may run git, npm and Python tests; for anything else, set
 `BUILDER_TOOLS` in `config.env` (the format is `--allowedTools`). When Claude's
 usage limit is reached it waits and carries on, instead of failing the work.
+
+Agents run without your personal Claude settings: no plugins, no claude.ai
+connectors and no MCP servers. The target repo's own `CLAUDE.md` still applies.
+
+A retry resumes the Builder's previous Claude session, so it remembers what it
+already tried. If that session is gone, it starts a new one with the rejection
+reasons only. The Verifier always starts fresh.
 
 To feed in a new feature request at any time:
 ```bash
@@ -59,11 +66,15 @@ issue (see below) — `risk:low` issues are auto-promoted to `state:ready`;
   `state:ready`. `risk:high` issues (anything touching agent tool
   permissions, `FORBIDDEN_PATH_REGEX`, or the gate/overseer safety
   checks themselves) are left for a human to review and promote.
+  Claude is only called when an unclassified issue is waiting.
 - `scripts/overseer.py` — reads `.harness/log.jsonl`, enforces global
   thresholds (including the human-reopen check), can write
   `.harness/halt.lock` to pause everything.
 - `scripts/run.py` — the daemon loop tying it all together.
 - `.harness/log.jsonl` — append-only event log every script writes to.
+  Each `claude_call` entry has the stage, issue, session, tokens and
+  `cost_usd` (Claude Code's estimate at API prices). Calls killed by
+  `halt.lock` report no cost.
 - `.harness/state.json` — running counters (daily cost, backlog size, etc).
 
 ## Stopping it

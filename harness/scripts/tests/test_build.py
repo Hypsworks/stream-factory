@@ -241,6 +241,35 @@ class BuildInfraFailureTest(unittest.TestCase):
         self.assertFalse((self.repo_dir / "half-done.txt").exists())
 
 
+class ResumeOnRetryTest(unittest.TestCase):
+    setUp = BuildLeavesMainCheckedOutTest.setUp
+    _fake_run = BuildLeavesMainCheckedOutTest._fake_run
+
+    def resumed_session(self, retry, branch_exists):
+        if branch_exists:
+            _git(self.repo_dir, "branch", "auto/issue-1")
+        with mock.patch.object(lib, "run", side_effect=self._fake_run), \
+             mock.patch.object(lib, "load_config", return_value={"FORBIDDEN_PATH_REGEX": "migrations/"}), \
+             mock.patch.object(lib, "sync_main", return_value=""), \
+             mock.patch.object(lib, "log_event"), \
+             mock.patch.object(lib, "get_retry_count", return_value=retry), \
+             mock.patch.object(lib, "last_build_session", return_value="earlier"), \
+             mock.patch.object(lib, "run_claude", return_value=SimpleNamespace(
+                 returncode=0, stdout="", stderr="")) as run_claude, \
+             mock.patch.object(sys, "argv", ["build.py", "1"]):
+            build.main()
+        return run_claude.call_args.args[-1]
+
+    def test_retry_resumes_the_earlier_session(self):
+        self.assertEqual(self.resumed_session(retry=1, branch_exists=True), "earlier")
+
+    def test_first_attempt_starts_fresh(self):
+        self.assertEqual(self.resumed_session(retry=0, branch_exists=True), "")
+
+    def test_retry_starts_fresh_when_the_earlier_work_is_gone(self):
+        self.assertEqual(self.resumed_session(retry=1, branch_exists=False), "")
+
+
 class GetPriorFeedbackTest(unittest.TestCase):
     """Tests for issue #44: get_prior_feedback() used to call json.loads()
     on `gh issue view`'s output unconditionally. lib.run() never raises on

@@ -88,12 +88,15 @@ def main() -> int:
 
     prior_feedback = get_prior_feedback(issue) if retry > 0 else ""
 
+    session = ""
     if retry > 0:
         # Retries continue on the existing branch so commits accumulate
         # across attempts (needed for gate.py's oscillation check). Only
         # fall back to resetting from main if the branch doesn't exist yet.
         if lib.run(["git", "checkout", branch]).returncode != 0:
             lib.run(["git", "checkout", "-B", branch, "main"])
+        else:
+            session = lib.last_build_session(issue)
     else:
         lib.run(["git", "checkout", "-B", branch, "main"])
 
@@ -112,7 +115,7 @@ def main() -> int:
 
     lib.set_state_label(issue, "in-progress")
     before_sha = lib.run(["git", "rev-parse", "HEAD"]).stdout.strip()
-    claude_result = lib.run_claude(prompt, config.get("BUILDER_TOOLS", DEFAULT_TOOLS))
+    claude_result = lib.run_claude(prompt, config.get("BUILDER_TOOLS", DEFAULT_TOOLS), "build", issue, session)
     after_sha = lib.run(["git", "rev-parse", "HEAD"]).stdout.strip()
     commits_made = after_sha != before_sha
 

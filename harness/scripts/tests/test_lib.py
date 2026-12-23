@@ -32,6 +32,7 @@ the same way test_build.py mocks lib.run for git/gh calls.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -401,8 +402,66 @@ class HaltStopsRunningAgentTest(unittest.TestCase):
     def test_no_agent_starts_after_a_stop(self):
         lib.HALT_FILE.touch()
         with mock.patch.object(lib, "run") as run:
-            self.assertNotEqual(lib.run_claude("prompt", "Read").returncode, 0)
+            self.assertNotEqual(lib.run_claude("prompt", "Read", "scan").returncode, 0)
         run.assert_not_called()
+
+
+class RunClaudeTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for name, value in (("LOG_FILE", Path(tmp.name, "log.jsonl")), ("HALT_FILE", Path(tmp.name, "halt.lock")),
+                            ("bump_counter", mock.Mock()), ("_write_state", mock.Mock())):
+            patcher = mock.patch.object(lib, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def call(self, *results, **kwargs):
+        replies = [subprocess.CompletedProcess(["claude"], code, out, err) for code, out, err in results]
+        with mock.patch.object(lib, "run", side_effect=replies) as run:
+            result = lib.run_claude("prompt", "Read", **kwargs)
+        return result, [c.args[0] for c in run.call_args_list]
+
+    def reply(self, text, session="s1"):
+        return json.dumps({"result": text, "session_id": session, "total_cost_usd": 0.25, "num_turns": 3,
+                           "usage": {"input_tokens": 1, "cache_creation_input_tokens": 2,
+                                     "cache_read_input_tokens": 3, "output_tokens": 4}})
+
+    def test_logs_the_cost_and_returns_only_the_text(self):
+        result, _ = self.call((0, self.reply("VERDICT: APPROVE"), ""), stage="verify", issue="7")
+
+        self.assertEqual(result.stdout, "VERDICT: APPROVE")
+        entry = json.loads(lib.LOG_FILE.read_text(encoding="utf-8"))
+        self.assertEqual((entry["event"], entry["stage"], entry["issue"]), ("claude_call", "verify", "7"))
+        self.assertEqual((entry["cost_usd"], entry["cache_read_tokens"], entry["output_tokens"]), (0.25, 3, 4))
+
+    def test_usage_limit_inside_the_json_is_still_noticed(self):
+        result, _ = self.call((1, self.reply("You've hit your session limit"), ""), stage="build", issue="7")
+        self.assertTrue(lib.usage_limited(result))
+        self.assertIn("paused_until", lib._write_state.call_args.args[0])
+
+    def test_agents_never_get_personal_plugins_or_connectors(self):
+        for resume in ("", "old"):
+            _, cmds = self.call((0, self.reply("ok"), ""), stage="build", resume=resume)
+            self.assertIn("--setting-sources project --strict-mcp-config", " ".join(cmds[0]))
+
+    def test_expired_session_starts_a_new_one(self):
+        result, cmds = self.call((1, "", "No conversation found with session ID: old"),
+                                 (0, self.reply("done", "new"), ""), stage="build", issue="7", resume="old")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(cmds[0][-2:], ["--resume", "old"])
+        self.assertNotIn("--resume", cmds[1])
+        self.assertEqual(lib.last_build_session("7"), "new")
+
+    def test_other_failures_are_not_run_twice(self):
+        _, cmds = self.call((1, "", "network error"), stage="build", issue="7", resume="old")
+        self.assertEqual(len(cmds), 1)
+
+    def test_last_build_session_ignores_other_stages_and_issues(self):
+        self.assertEqual(lib.last_build_session("7"), "")
+        for stage, issue, session in (("build", "7", "a"), ("build", "7", "b"), ("verify", "7", "c"), ("build", "8", "d")):
+            self.call((0, self.reply("ok", session), ""), stage=stage, issue=issue)
+        self.assertEqual(lib.last_build_session("7"), "b")
 
 
 if __name__ == "__main__":

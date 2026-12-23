@@ -32,7 +32,7 @@ def main() -> int:
         lib.log_event("tune_checkout_failed", "-", {"branch": branch, "detail": detail[-2000:]})
         return 1
 
-    claude_result = lib.run_claude(prompt, "Bash(git:*),Bash(gh:*),Read,Write,Edit")
+    claude_result = lib.run_claude(prompt, "Bash(git:*),Bash(gh:*),Read,Write,Edit", "tune")
 
     if claude_result.returncode != 0:
         detail = (claude_result.stderr or claude_result.stdout or "").strip()
