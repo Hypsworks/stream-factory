@@ -1,4 +1,4 @@
-# Autonomous Repo Harness
+# Stream Factory
 
 **Experimental.** So far it has only run on its own code. The Builder can run
 tests, so it can run any code it writes: use a throwaway machine or container,
