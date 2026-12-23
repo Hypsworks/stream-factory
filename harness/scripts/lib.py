@@ -119,6 +119,9 @@ def sync_main() -> str:
     return ""
 
 
+CANT_START = 3  # exit code: an issue waits for another one, or main could not be updated
+
+
 # --- claude calls and usage limits ---
 
 _USAGE_LIMIT_RE = re.compile(r"hit your .{0,40}limit|(usage|session) limit", re.IGNORECASE)

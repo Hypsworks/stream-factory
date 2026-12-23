@@ -44,6 +44,20 @@ To feed in a new feature request at any time:
 gh issue create --title "Add CSV export" --body "..." --label "type:feature,state:ready"
 ```
 
+## Work in order
+Put a line like `After: #7, #12` in an issue and it waits until those are closed.
+The rest of the queue carries on, oldest first.
+
+## Run one job
+```bash
+python3 /path/to/harness/scripts/run.py --job my-site 7   # or: --job 7, without repos/ files
+```
+Works on that one issue, retries included, then stops and prints the pull
+request. The issue needs the `state:ready` label. It ends with exit code 0 when
+the work waits for you to merge (or is merged), and 1 when it needs you for
+anything else. After 40 minutes it gives up through `halt.lock`. On Linux and
+macOS a second run from the same folder is refused.
+
 ## Several repos
 Make one settings file per repo, `repos/<name>.env`, next to `config.env`:
 ```bash

@@ -231,7 +231,7 @@ class BuildInfraFailureTest(unittest.TestCase):
         self.sync_problem = "git fetch origin main: offline"
         rc, _, mock_label = self._run_build(claude_returncode=0, make_commit=True)
 
-        self.assertEqual(rc, 1)
+        self.assertEqual(rc, lib.CANT_START)
         mock_label.assert_not_called()
 
     def test_leftover_edits_do_not_leak_into_the_next_issue(self):
