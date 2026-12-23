@@ -588,6 +588,66 @@ class MainNeverClaimsUnfinishedWorkTest(_MainPipelineTestBase):
         self.assertIsNone(self._gh_call("gh", "issue", "edit"))
 
 
+class RepoCheckTest(_MainPipelineTestBase):
+    """A repo's own "check" script (such as opening an overlay in a browser)
+    must be able to block a merge, and its pictures must reach the reviewer."""
+
+    verdict_text = "VERDICT: APPROVE\n"
+    existing_pr_num = "5"
+    retry_label = ""
+    check_returncode = 0
+
+    def setUp(self):
+        super().setUp()
+        _git(self.repo_dir, "checkout", "-q", self.branch)
+        (self.repo_dir / "package.json").write_text('{"scripts": {"check": "x"}}', encoding="utf-8")
+        _git(self.repo_dir, "add", ".")
+        _git(self.repo_dir, "commit", "-q", "-m", "check")
+        _git(self.repo_dir, "checkout", "-q", "main")
+        self.check_cmd, self.prompt, self.uploads = None, "", []
+
+    def _fake_run(self, cmd, **kwargs):
+        if cmd[:4] == ["npm", "run", "--silent", "check"]:
+            self.check_cmd = cmd
+            Path(kwargs["env"]["SCREENSHOTS"], "demo-1.png").write_bytes(b"picture")
+            return SimpleNamespace(returncode=self.check_returncode, stdout="BROKEN demo: blank", stderr="")
+        if cmd[0] == "claude":
+            self.prompt = cmd[2]
+        if cmd[:4] == ["gh", "api", "-X", "PUT"]:
+            self.uploads.append(cmd[4])
+            return SimpleNamespace(returncode=self.upload_returncode, stdout="https://github.com/o/r/blob/p.png\n", stderr="")
+        return super()._fake_run(cmd, **kwargs)
+
+    upload_returncode = 0
+
+    def test_passing_check_shows_pictures_to_the_reviewer_and_on_the_pr(self):
+        self.assertEqual(self._run_main(), 0)
+        self.assertEqual(self.check_cmd[4:], ["--", "file.txt", "package.json"])
+        self.assertIn(".harness-screenshots/demo-1.png", self.prompt)
+        self.assertRegex(self.uploads[0], r"contents/issue-62/[0-9a-f]{7}/demo-1\.png$")
+        comments = [c[-1] for c in self.gh_calls if c[:3] == ["gh", "pr", "comment"]]
+        self.assertIn("![demo-1.png](https://github.com/o/r/blob/p.png?raw=true)", comments[-1])
+
+    def test_broken_result_goes_back_to_the_builder_without_a_review(self):
+        self.check_returncode = 1
+        self.assertEqual(self._run_main(), 1)
+        self.assertEqual(self.claude_calls, 0)
+        self.assertIn("BROKEN demo: blank", self._gh_call("gh", "issue", "comment")[-1])
+        self.assertIsNotNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", "state:ready"))
+        self.assertIsNone(self._gh_call("gh", "pr", "merge"))
+
+    def test_check_that_cannot_run_asks_for_a_person(self):
+        self.check_returncode = 2
+        self.assertEqual(self._run_main(), 1)
+        self.assertEqual(self.claude_calls, 0)
+        self.assertIsNotNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", "state:needs-human"))
+        self.assertIsNone(self._gh_call("gh", "pr", "merge"))
+
+    def test_failed_upload_does_not_block_the_merge(self):
+        self.upload_returncode = 1
+        self.assertEqual(self._run_main(), 0)
+
+
 class MainRejectRetryTest(_MainPipelineTestBase):
     """VERDICT: REJECT below MAX_RETRIES must bump the retry:N label and
     route back to state:ready, not state:needs-human (verify.py:172-185)."""

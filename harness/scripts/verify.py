@@ -2,6 +2,7 @@
 """Verifier agent driver. Usage: verify.py <issue_number> <branch>"""
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -15,6 +16,7 @@ import lib
 from build import render
 
 PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
+SCREENSHOT_DIR = ".harness-screenshots"
 
 
 def _shallow_glob(pattern: str, max_depth: int = 4):
@@ -26,18 +28,20 @@ def _shallow_glob(pattern: str, max_depth: int = 4):
             yield candidate
 
 
+def npm_scripts() -> dict:
+    try:
+        return json.loads(Path("package.json").read_text(encoding="utf-8")).get("scripts", {})
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
 def detect_test_cmd() -> list[str] | None:
     """Prefer an npm "test" script if present, else a run_tests.sh
     entrypoint, else a Python unittest layout (test_*.py under a tests/
     dir), searched a few levels deep to allow a nested harness/ layout --
     instead of assuming npm/jest like the old script did."""
-    pkg = Path("package.json")
-    if pkg.exists():
-        try:
-            if "test" in json.loads(pkg.read_text(encoding="utf-8")).get("scripts", {}):
-                return ["npm", "test"]
-        except json.JSONDecodeError:
-            pass
+    if "test" in npm_scripts():
+        return ["npm", "test"]
     for candidate in _shallow_glob("run_tests.sh"):
         return ["bash", str(candidate)]
     for candidate in _shallow_glob("test_*.py"):
@@ -50,6 +54,40 @@ def run_test_cmd(cmd: list[str] | None) -> tuple[bool, str]:
         return False, "no test runner detected (checked package.json scripts.test, run_tests.sh and test_*.py)"
     result = lib.run(cmd)
     return result.returncode == 0, result.stdout + result.stderr
+
+
+def run_repo_check(changed: list[str]) -> tuple[int, str, dict[str, bytes]]:
+    """Run the target repo's own "check" script on the changed files, if it has
+    one. Returns its exit code (0 fine, 1 the work is broken, anything else the
+    check could not run), its output, and the pictures it saved."""
+    if "check" not in npm_scripts():
+        return 0, "", {}
+    folder = Path(SCREENSHOT_DIR).resolve()
+    folder.mkdir(exist_ok=True)
+    result = lib.run(["npm", "run", "--silent", "check", "--", *changed], until_halted=True,
+                     env={**os.environ, "SCREENSHOTS": str(folder)})
+    pictures = {f.name: f.read_bytes() for f in sorted(folder.glob("*.png"))}
+    return result.returncode, result.stdout + result.stderr, pictures
+
+
+def publish_pictures(pr: str, issue, sha: str, pictures: dict[str, bytes]) -> None:
+    """Show the pictures on the pull request. gh can't attach images to a comment,
+    so they go on a "screenshots" branch. Never blocks a merge."""
+    if not pictures:
+        return
+    lib.run(["gh", "api", "repos/{owner}/{repo}/git/refs", "-f", "ref=refs/heads/screenshots", "-f", f"sha={sha}"])  # fails harmlessly when it exists
+    lines = []
+    for name, data in pictures.items():
+        body = json.dumps({"message": f"Screenshot for #{issue}", "branch": "screenshots",
+                           "content": base64.b64encode(data).decode()})
+        sent = lib.run(["gh", "api", "-X", "PUT", f"repos/{{owner}}/{{repo}}/contents/issue-{issue}/{sha[:7]}/{name}",
+                        "--input", "-", "-q", ".content.html_url"], input=body)
+        if sent.returncode == 0:
+            lines.append(f"**{name}**\n\n![{name}]({sent.stdout.strip()}?raw=true)")
+        else:
+            lib.log_event("screenshot_failed", issue, {"name": name, "detail": (sent.stderr or "")[-500:]})
+    if lines:
+        lib.run(["gh", "pr", "comment", pr, "--body", "What it looks like:\n\n" + "\n\n".join(lines)])
 
 
 def approved(output: str) -> bool:
@@ -157,6 +195,7 @@ def main() -> int:
     old_cwd = os.getcwd()
     os.chdir(workdir)
     tests_passed, test_output, verdict = False, "", None
+    check_code, check_output, pictures = 0, "", {}
     try:
         gate_passed, gate_reason = gate.check_gate(issue, branch, base, config)
         if gate_passed:
@@ -165,6 +204,9 @@ def main() -> int:
             if test_cmd is None:
                 gate_passed, gate_reason = False, test_output
         if gate_passed and tests_passed:
+            changed = lib.run(["git", "diff", "--name-only", base, branch]).stdout.splitlines()
+            check_code, check_output, pictures = run_repo_check(changed)
+        if gate_passed and tests_passed and check_code == 0:
             pre_fix_output = pre_fix_test_output(base, branch, changed_test_files(base, branch))
             issue_text = lib.run(
                 ["gh", "issue", "view", str(issue), "--json", "title,body", "-q", '.title + "\\n\\n" + .body']
@@ -177,6 +219,7 @@ def main() -> int:
                 "TEST_OUTPUT": test_output,
                 "PRE_FIX_TEST_OUTPUT": pre_fix_output,
                 "GATE_RESULT": "PASS",
+                "SCREENSHOTS": ", ".join(f"{SCREENSHOT_DIR}/{name}" for name in pictures) or "none",
             }
             template = PROMPTS_DIR.joinpath("verifier.md").read_text(encoding="utf-8")
             verdict = lib.run_claude(
@@ -204,6 +247,11 @@ def main() -> int:
     if not tests_passed:
         return reject(issue, config, f"REASON: the test suite fails on this branch:\n{test_output[-2000:]}")
 
+    if check_code == 1:
+        return reject(issue, config, f"REASON: `npm run check` found a problem:\n{check_output[-2000:]}")
+    if check_code != 0:
+        return stop(issue, "npm run check could not run", check_output.strip())
+
     if lib.usage_limited(verdict):
         # Still labelled in-review, so run.py verifies it again after the pause.
         print("VERIFY PAUSED: usage limit reached")
@@ -226,6 +274,7 @@ def main() -> int:
         pr = created.stdout.strip() or branch
     else:
         lib.run(["gh", "pr", "comment", pr, "--body", "Auto-verified by the Verifier agent."])
+    publish_pictures(pr, issue, tested_sha, pictures)
 
     if lib.is_halted():
         print("VERIFY STOPPED: halt.lock found, nothing merged")

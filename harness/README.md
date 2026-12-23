@@ -1,6 +1,7 @@
 # Stream Factory
 
-**Experimental.** So far it has only run on its own code. The Builder can run
+**Experimental.** So far it has run on its own code and built one small fix
+elsewhere. The Builder can run
 tests, so it can run any code it writes: use a throwaway machine or container,
 and a repo you can afford to break.
 
@@ -23,6 +24,11 @@ It works on whichever repo you start it in, and only merges when the test suite
 passes. The Builder may run git, npm and Python tests; for anything else, set
 `BUILDER_TOOLS` in `config.env` (the format is `--allowedTools`). When Claude's
 usage limit is reached it waits and carries on, instead of failing the work.
+
+If the target repo's `package.json` has a `check` script, it runs on the changed
+files after the tests. Exit code 1 sends the work back to the Builder, anything
+else but 0 stops for a person. PNGs it saves in `$SCREENSHOTS` are shown to the
+Verifier and posted on the pull request, from a `screenshots` branch.
 
 Agents run without your personal Claude settings: no plugins, no claude.ai
 connectors and no MCP servers. The target repo's own `CLAUDE.md` still applies.
