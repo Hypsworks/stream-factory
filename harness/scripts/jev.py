@@ -7,6 +7,8 @@ import urllib.request
 
 API = "https://api.typesafe.ai/v1/systemone"
 MODEL = "jev-1.16.0"  # pinned: an alias can change its answers without warning
+# Tried on made-up and real requirements: a new wording has to be tried again.
+TESTS_QUESTION = "Does `requirement` say, anywhere in it, that automated tests must cover, check or prove something?"
 
 
 def ask(state: dict, questions: dict[str, str], key: str) -> dict[str, float]:
@@ -37,3 +39,8 @@ def unmet(issue_text: str, change: str, key: str) -> dict[str, float]:
     answers = ask({"request": issue_text, "change": change},
                   {str(i): f"After `change`, does the code meet this requirement: {p}" for i, p in enumerate(points)}, key)
     return {p: answers[str(i)] for i, p in enumerate(points) if not answers[str(i)] >= 0.5}
+
+
+def about_tests(requirement: str, key: str) -> float:
+    """How likely the requirement asks for tests. Jev doesn't get those, so it can't judge it."""
+    return ask({"requirement": requirement}, {"tests": TESTS_QUESTION}, key)["tests"]

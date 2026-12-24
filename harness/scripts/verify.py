@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import re
@@ -108,19 +109,30 @@ def approved(output: str) -> bool:
     return re.findall(r"^[`*]*VERDICT: (APPROVE|REJECT)\b", output, re.MULTILINE) == ["APPROVE"]
 
 
-def ask_jev(issue, base: str, branch: str, issue_text: str, key: str) -> dict[str, float] | None:
-    """Requirements Jev doubts are met, or None when it gave no answer. A doubt is a
-    hint for the reviewer, not a verdict: Jev misses mistakes and can be wrong."""
+def ask_jev(issue, base: str, branch: str, issue_text: str, key: str) -> tuple[dict[str, float] | None, list[str]]:
+    """Requirements Jev doubts are met (None when it gave no answer), and those it
+    can't judge because they ask for tests. A doubt is a hint for the reviewer,
+    not a verdict: Jev misses mistakes and can be wrong."""
     names = lib.run(["git", "diff", "--name-only", base, branch]).stdout.splitlines()
     code = [name for name in names if not lib.is_test_file(name)]
     change = lib.run(["git", "diff", base, branch, "--", *code]).stdout if code else ""
+    no_answer = (OSError, http.client.HTTPException, ValueError, KeyError, TypeError)
     try:
         doubts = jev.unmet(issue_text, change, key)
-    except (OSError, ValueError, KeyError, TypeError) as error:  # no answer is never a "yes"
+    except no_answer as error:  # no answer is never a "yes"
         lib.log_event("jev_infra_failure", issue, {"detail": repr(error)[-2000:]})
-        return None
-    lib.log_event("jev_review", issue, {"model": jev.MODEL, "doubts": doubts})
-    return doubts
+        return None, []
+    about_tests = {}
+    for point in list(doubts):
+        try:
+            tests = jev.about_tests(point, key)
+        except no_answer as error:  # the doubt stays
+            lib.log_event("jev_infra_failure", issue, {"detail": repr(error)[-2000:]})
+            continue
+        if tests >= 0.5:
+            about_tests[point] = {"met": doubts.pop(point), "tests": tests}
+    lib.log_event("jev_review", issue, {"model": jev.MODEL, "doubts": doubts, "about_tests": about_tests})
+    return doubts, list(about_tests)
 
 
 def outside_checks(pr: str) -> tuple[list[str], list[str]]:
@@ -148,7 +160,7 @@ def outside_checks(pr: str) -> tuple[list[str], list[str]]:
     return failed, running
 
 
-def report(issue, base: str, branch: str, checked: bool, doubts: dict[str, float] | None, proved: str | None, failed: list[str], running: list[str]) -> str:
+def report(issue, base: str, branch: str, checked: bool, doubts: dict[str, float] | None, about_tests: list[str], proved: str | None, failed: list[str], running: list[str]) -> str:
     """What was done and why (the Builder's words), what was checked, and what it took (from the log)."""
     events = lib.issue_events(issue)
     calls = [e for e in events if e.get("event") == "claude_call"]
@@ -167,10 +179,14 @@ def report(issue, base: str, branch: str, checked: bool, doubts: dict[str, float
                   "Its last lines:", "", fence, proved, fence, ""]
     if doubts is None:
         lines.append("- Jev did not answer, so its check was skipped.")
-    elif not doubts:
+    elif not doubts and not about_tests:
         lines.append("- Jev found every requirement met in the code.")
     else:
         lines += [f"- ⚠️ **Jev doubts this one, the reviewer does not:** {point}" for point in doubts]
+    if about_tests:
+        # An issue without a list is one requirement with line breaks in it.
+        named = " · ".join(" ".join(point.split()) for point in about_tests)
+        lines.append(f"- Jev can't judge these, as it doesn't see the tests: {named}")
     lines += [f"- ⚠️ **Failed outside the factory: {link}.** Look at it before merging." for link in failed]
     lines += [f"- Still running: {link}." for link in running]
     lines += ["", "### Changed files"]
@@ -286,6 +302,7 @@ def main() -> int:
     os.chdir(workdir)
     tests_passed, test_output, verdict, issue_text, checked = False, "", None, "", False
     check_code, check_output, pictures, doubts, proved = 0, "", {}, None, None
+    about_tests: list[str] = []
     try:
         gate_passed, gate_reason = gate.check_gate(issue, branch, base, config)
         if gate_passed:
@@ -302,7 +319,7 @@ def main() -> int:
             issue_text = lib.run(
                 ["gh", "issue", "view", str(issue), "--json", "title,body", "-q", '.title + "\\n\\n" + .body']
             ).stdout
-            doubts = ask_jev(issue, base, branch, issue_text, config.get("TYPESAFE_API_KEY", ""))
+            doubts, about_tests = ask_jev(issue, base, branch, issue_text, config.get("TYPESAFE_API_KEY", ""))
             values = {
                 "ISSUE_NUMBER": str(issue),
                 "BRANCH_NAME": branch,
@@ -373,7 +390,7 @@ def main() -> int:
         lib.run(["gh", "pr", "comment", pr, "--body", "Auto-verified by the Verifier agent."])
     publish_pictures(pr, issue, tested_sha, pictures)
     failed, running = outside_checks(pr)
-    done = report(issue, base, branch, checked, doubts, proved, failed, running)
+    done = report(issue, base, branch, checked, doubts, about_tests, proved, failed, running)
     lib.run(["gh", "pr", "edit", pr, "--body", f"Closes #{issue}.\n\n{done}"])
     link = pr if pr.startswith("http") else f"#{pr}"
 

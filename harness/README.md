@@ -204,7 +204,9 @@ already queued, take `state:ready` off as well.
 - `scripts/jev.py` — the questions to Jev. Before the review, `verify.py` asks it
   about each requirement of the issue: does the changed code meet it? Doubts go
   to the reviewer, who must find the lines that prove them wrong, and into the
-  report. Work with an open doubt is never merged by itself. The changed code is
+  report. Work with an open doubt is never merged by itself. Jev doesn't see the
+  tests, so it is asked whether a doubted requirement asks for them; if so, the
+  report says Jev can't judge it, and it is no doubt. The changed code is
   sent to TypeSafe. In a test with
   planted mistakes it caught 26 of 32 and doubted 1 of 10 correct changes, so it
   does not replace the reviewer.
