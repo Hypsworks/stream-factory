@@ -29,6 +29,7 @@ except ImportError:
 
 import lessons
 import lib
+import publish
 import stats
 
 SCRIPTS_DIR = Path(__file__).parent
@@ -308,6 +309,7 @@ def main() -> int:
                 lib.halt_daemon(f"{target['cwd'].name}: its round crashed")
         if not targets:
             one_round(config)
+        publish.daily(config, targets)
 
         if not lib.is_halted():
             time.sleep(lib.cfg_int(config, "LOOP_TICK_SECONDS"))
