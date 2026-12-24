@@ -9,6 +9,7 @@ Design notes vs. the old bash version:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -211,26 +212,39 @@ def is_paused() -> bool:
 
 # --- event log / state ---
 
+def _fingerprint() -> str:
+    """Of the factory's own scripts and prompts, to compare numbers between versions."""
+    root, digest = Path(__file__).resolve().parent.parent, hashlib.sha256()
+    for file in sorted([*root.glob("scripts/*.py"), *root.glob("prompts/*.md")]):
+        digest.update(file.name.encode() + b"\0" + file.read_bytes().replace(b"\r\n", b"\n"))
+    return digest.hexdigest()[:8]
+
+
+VERSION = _fingerprint()  # at start, so an update during a run does not count for it
+
+
 def log_event(event: str, issue: str, extra: dict | None = None) -> None:
     entry = {
         "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "event": event,
         "issue": str(issue),
+        "version": VERSION,
     }
     entry.update(extra or {})
     with LOG_FILE.open("a", encoding="utf-8") as f:
         f.write(json.dumps(entry) + "\n")
 
 
-def issue_events(issue) -> list[dict]:
-    """Everything logged about this issue, oldest first."""
+def issue_events(issue=None, file: Path | None = None) -> list[dict]:
+    """Everything logged about this issue, or about all of them, oldest first."""
+    file = file or LOG_FILE
     entries = []
-    for line in LOG_FILE.read_text(encoding="utf-8").splitlines() if LOG_FILE.exists() else []:
+    for line in file.read_text(encoding="utf-8").splitlines() if file.exists() else []:
         try:
             entry = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if entry.get("issue") == str(issue):
+        if issue is None or entry.get("issue") == str(issue):
             entries.append(entry)
     return entries
 
@@ -379,6 +393,7 @@ STOP_NOTE = "**Stopped: this needs a person.**"
 FIRST = "queue:first"  # label: before the older ones in its repo
 # How lessons.py starts its comment. build.py must not take it for a person's words.
 LESSON_HEADING = "### What the factory could learn"
+NUMBERS_HEADING = "### What the factory's numbers say"  # stats.py, after every ten jobs
 _STATES = ["triage", "needs-approval", "ready", "in-progress", "in-review", "awaiting-merge", "needs-human"]
 
 
@@ -409,14 +424,14 @@ def is_test_file(path: str) -> bool:
 
 # --- config.env loader ---
 
-def load_config(path) -> dict[str, str]:
+def load_config(path, own_on_top: bool = True) -> dict[str, str]:
     """Parses the existing KEY=VALUE config.env format (kept as-is so the
     file stays human-editable and compatible with the bash-era docs).
     While working on one of several repos, its own settings go on top."""
     config: dict[str, str] = {}
     lines = Path(path).read_text(encoding="utf-8").splitlines()
-    if REPO_CONFIG:
-        lines += Path(REPO_CONFIG).read_text(encoding="utf-8").splitlines()
+    if REPO_CONFIG and own_on_top:
+        lines +=Path(REPO_CONFIG).read_text(encoding="utf-8").splitlines()
     for raw_line in lines:
         line = raw_line.split("#", 1)[0].strip()
         if not line or "=" not in line:

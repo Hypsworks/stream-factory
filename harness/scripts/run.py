@@ -29,6 +29,7 @@ except ImportError:
 
 import lessons
 import lib
+import stats
 
 SCRIPTS_DIR = Path(__file__).parent
 REPOS_DIR = SCRIPTS_DIR.parent / "repos"
@@ -57,6 +58,7 @@ def run_build_stage(issue: str, build_runner, verify_runner=run_stage) -> int:
     be exercised without running the daemon (see issue #76). Returns the
     Builder's exit code, or lib.CANT_START when there was nothing to build."""
     if issue:
+        lib.log_event("work_started", issue)  # ends the time it waited for a person
         print(f"=== work: issue #{issue} ===")
         build_result = build_runner(issue)
         print(build_result.stdout + build_result.stderr)
@@ -106,6 +108,7 @@ def resume_review(issue: str, verify_runner=run_stage) -> bool:
     interrupted (usage limit, crash). Finish it before building anything new."""
     if not issue:
         return False
+    lib.log_event("work_started", issue)
     verify_runner("verify.py", issue, f"auto/issue-{issue}")
     return True
 
@@ -129,7 +132,7 @@ def repo_targets() -> list[dict]:
     """Where and with which settings to run each repo in harness/repos/*.env."""
     targets = []
     for file in sorted(REPOS_DIR.glob("*.env")):
-        config = lib.load_config(file)
+        config = lib.load_config(file, own_on_top=False)  # also read while working on another repo
         folder = Path(config.get("REPO_DIR", "")).expanduser()
         if not config.get("REPO_DIR") or not (folder / ".git").exists():
             raise SystemExit(f"{file}: REPO_DIR must be the folder of a git clone")
@@ -180,7 +183,8 @@ def one_round(config: dict, only: str = "") -> int:
     code = 0
     if only or due("build", lib.cfg_int(config, "BUILD_INTERVAL_SECONDS")):
         tidy_merged()
-        worked = next_issue("in-review", only)
+        started = time.time()
+        worked =next_issue("in-review", only)
         if not resume_review(worked):
             worked = next_issue("ready", only)
             # Captured (not streamed) like the old run.sh, which relied on
@@ -190,7 +194,9 @@ def one_round(config: dict, only: str = "") -> int:
                 lambda issue: lib.run([sys.executable, str(SCRIPTS_DIR / "build.py"), issue]),
             )
         if worked and code != lib.CANT_START:
+            lib.log_event("job_worked", worked, {"seconds": round(time.time() - started)})
             lessons.learn(worked, config)
+            stats.ask_after_ten(worked, config)
         lib.set_last_run("build")
 
     if not only and due("tune", lib.cfg_int(config, "TUNER_INTERVAL_SECONDS")):
