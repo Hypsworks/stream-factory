@@ -20,9 +20,11 @@ PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
 
 # No push and no gh: the harness does those itself. This limits mistakes, it is
 # not a sandbox -- test commands can run any code the Builder wrote.
+# Deleting is `git rm` only: unlike `rm`, git refuses paths outside the repo.
 DEFAULT_TOOLS = ",".join([
     "Read", "Write", "Edit", "Grep", "Glob",
     "Bash(git add:*)", "Bash(git commit:*)", "Bash(git diff:*)", "Bash(git status:*)", "Bash(git log:*)",
+    "Bash(git rm:*)",
     "Bash(npm test:*)", "Bash(npm run:*)", "Bash(python -m unittest:*)", "Bash(python -m pytest:*)",
 ])
 

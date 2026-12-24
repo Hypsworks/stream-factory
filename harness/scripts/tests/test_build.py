@@ -432,6 +432,34 @@ class CommandsTest(unittest.TestCase):
         self.assertIn("{{COMMANDS}}", (build.PROMPTS_DIR / "builder.md").read_text(encoding="utf-8"))
 
 
+class DeletingFilesTest(unittest.TestCase):
+    """The Builder may delete files, but only inside the project (#110)."""
+
+    setUp = BuildLeavesMainCheckedOutTest.setUp
+
+    def test_builder_may_run_git_rm_but_not_rm(self):
+        self.assertIn("`git rm`", build.commands(build.DEFAULT_TOOLS))
+        self.assertNotIn("Bash(rm", build.DEFAULT_TOOLS)
+
+    def test_builder_is_told_how_to_delete_its_own_new_file(self):
+        prompt = (build.PROMPTS_DIR / "builder.md").read_text(encoding="utf-8")
+        self.assertIn("Delete files with `git rm`", prompt)
+        (self.repo_dir / ".gitignore").write_text("*.tmp\n", encoding="utf-8")
+        for name, add in (("scratch.py", ["add"]), ("scratch.tmp", ["add", "-f"])):
+            (self.repo_dir / name).write_text("x\n", encoding="utf-8")
+            _git(self.repo_dir, *add, name)
+            _git(self.repo_dir, "rm", "-f", name)
+            self.assertFalse((self.repo_dir / name).exists())
+
+    def test_git_rm_refuses_files_outside_the_project(self):
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(outside, ignore_errors=True))
+        (outside / "keep.txt").write_text("x\n", encoding="utf-8")
+        with self.assertRaises(subprocess.CalledProcessError):
+            _git(self.repo_dir, "rm", "-f", str(outside / "keep.txt"))
+        self.assertTrue((outside / "keep.txt").exists())
+
+
 class ReportTextTest(unittest.TestCase):
     def test_what_comes_before_the_heading_is_left_out(self):
         report = "### What changed\nA new page\n\n### Good to know\nNothing"
