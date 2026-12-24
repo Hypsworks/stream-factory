@@ -132,8 +132,10 @@ risk label from the Triager (see below). With the Triager on, a new issue needs 
 - `risk:medium` also starts, with a comment on what to look at before merging: it
   touches logins, permissions, saved data or a security problem.
 - `risk:high` gets a comment and `state:needs-approval`, and waits until you add `state:ready`: a person has
-  to prepare it (database, password, hosting), or it is about the factory's own
-  rules. With `AUTO_MERGE=true` everything that isn't low waits.
+  to prepare it (a database, a password, or work outside the project's files, such as a domain, a DNS record
+  or a setting in a hosting account), or it is about the factory's own rules. Settings kept in the project's
+  files, such as security headers or redirects, are not a reason to wait. With `AUTO_MERGE=true` everything
+  that isn't low waits.
 
 The Triager also holds an issue, whatever its risk, that leaves something open for you to
 decide: it doesn't say what the result should be, or it names several options without
