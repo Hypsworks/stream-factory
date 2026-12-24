@@ -1,0 +1,12 @@
+[Unit]
+Description=Stream Factory page, http://localhost:8791
+
+[Service]
+User=factory
+WorkingDirectory=/home/factory/factory
+ExecStart=/usr/bin/python3 /opt/test-harness/harness/scripts/page.py
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target

@@ -265,7 +265,7 @@ def ask_person(issue, what: str, detail: str) -> None:
     fence = "`" * 8  # longer than any the detail is likely to contain
     shown = f"\n\n{fence}\n{detail.strip()[-1500:]}\n{fence}" if detail.strip() else ""
     run(["gh", "issue", "comment", str(issue), "--body",
-         f"**Stopped: this needs a person.** {what}{shown}\n\nNothing was merged. To try again, comment with what to "
+         f"{STOP_NOTE} {what}{shown}\n\nNothing was merged. To try again, comment with what to "
          "change (if anything) and add the `state:ready` label."])
     tell_about(issue, f"✋ **Needs you.** {what}")
 
@@ -373,6 +373,8 @@ def set_retry_count(issue, n: int) -> None:
 
 # How verify.py hands work to a person. build.py reads what they wrote after it.
 READY_NOTE = "Ready for you to merge"
+STOP_NOTE = "**Stopped: this needs a person.**"
+FIRST = "queue:first"  # label: before the older ones in its repo
 _STATES = ["triage", "needs-approval", "ready", "in-progress", "in-review", "awaiting-merge", "needs-human"]
 
 

@@ -98,6 +98,19 @@ job, keeps `config.env` and `repos/`, and keeps the version before it in
 `/opt/test-harness/previous`. If the new version stops within 20 seconds, it puts
 the previous one back and says so. If the factory was off, it stays off.
 
+### See what it does
+`service/stream-factory-page.service` serves a page on http://localhost:8791: what it is
+working on, what waits for you, the queue, results, and tokens and their value per day,
+repo and kind of work. On an issue's own page you can approve, hold, send back, merge or
+close it, or put it first in its repo's queue (label `queue:first`). There is a form for
+new issues, too. All of that happens on GitHub, with the factory's sign-in.
+
+It needs the settings files of "Several repos" below, and `factory update` keeps it up to
+date. It has no login of its own, and whoever opens it can do all of the above, so only
+this computer can. To reach it from elsewhere, put
+something with a login in front, such as Cloudflare Access, and set `PAGE_HOST` in
+`config.env` to the name it gets.
+
 ## Several repos
 Make one settings file per repo, `repos/<name>.env`, next to `config.env`:
 ```bash
@@ -174,6 +187,7 @@ already queued, take `state:ready` off as well.
   thresholds (including the human-reopen check), can write
   `.harness/halt.lock` to pause everything.
 - `scripts/run.py` — the daemon loop tying it all together.
+- `scripts/page.py` — the page with what it is doing and what it used, and the forms to manage issues.
 - `.harness/log.jsonl` — append-only event log every script writes to.
   Each `claude_call` entry has the stage, model, issue, session, tokens and
   `cost_usd` (Claude Code's estimate at API prices). Calls killed by

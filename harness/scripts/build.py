@@ -80,8 +80,8 @@ def get_prior_feedback(issue) -> str:
 
 
 def get_sent_back_feedback(issue) -> str:
-    """What a person wrote after we told them it was ready to merge, or "" if
-    this issue was never handed to them."""
+    """What a person wrote after we told them it was ready to merge or stopped,
+    or "" if this issue was never handed to them."""
     result = lib.run(["gh", "issue", "view", str(issue), "--json", "comments"])
     try:
         comments = json.loads(result.stdout or "{}").get("comments", [])
@@ -89,10 +89,11 @@ def get_sent_back_feedback(issue) -> str:
         return ""
     # Same rule as above: only this account, because anyone can comment on a public repo.
     ours = [c["body"] for c in comments if c.get("viewerDidAuthor")]
-    ready = [i for i, body in enumerate(ours) if body.startswith(lib.READY_NOTE)]
-    if not ready:
+    handed = [i for i, body in enumerate(ours) if body.startswith((lib.READY_NOTE, lib.STOP_NOTE))]
+    if not handed:
         return ""
-    return "\n".join(ours[ready[-1] + 1:]) or "A person sent it back without saying why."
+    unsaid = "A person sent it back without saying why." if ours[handed[-1]].startswith(lib.READY_NOTE) else ""
+    return "\n".join(ours[handed[-1] + 1:]) or unsaid
 
 
 def _back_to_main(issue) -> None:
