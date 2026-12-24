@@ -33,6 +33,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import build  # noqa: E402
 import lib  # noqa: E402
 
+CONFIG = {"FORBIDDEN_PATH_REGEX": "migrations/", "MAX_DIFF_LINES": "400"}
+
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], cwd=cwd, text=True, capture_output=True, check=True)
@@ -80,7 +82,7 @@ class BuildLeavesMainCheckedOutTest(unittest.TestCase):
 
     def test_leaves_head_on_main_after_finishing(self):
         with mock.patch.object(lib, "run", side_effect=self._fake_run), \
-             mock.patch.object(lib, "load_config", return_value={"FORBIDDEN_PATH_REGEX": "migrations/"}), \
+             mock.patch.object(lib, "load_config", return_value=CONFIG), \
              mock.patch.object(lib, "bump_counter"), \
              mock.patch.object(lib, "sync_main", return_value=self.sync_problem), \
              mock.patch.object(lib, "log_event"), \
@@ -94,7 +96,7 @@ class BuildLeavesMainCheckedOutTest(unittest.TestCase):
         # This is the actual failure mode from issue #6: verify.py runs
         # `git worktree add <workdir> <branch>` right after build.py exits.
         with mock.patch.object(lib, "run", side_effect=self._fake_run), \
-             mock.patch.object(lib, "load_config", return_value={"FORBIDDEN_PATH_REGEX": "migrations/"}), \
+             mock.patch.object(lib, "load_config", return_value=CONFIG), \
              mock.patch.object(lib, "bump_counter"), \
              mock.patch.object(lib, "sync_main", return_value=self.sync_problem), \
              mock.patch.object(lib, "log_event"), \
@@ -134,7 +136,7 @@ class BuilderPicturesTest(BuildLeavesMainCheckedOutTest):
 
     def _build(self):
         with mock.patch.object(lib, "run", side_effect=self._fake_run), \
-             mock.patch.object(lib, "load_config", return_value={"FORBIDDEN_PATH_REGEX": "migrations/"}), \
+             mock.patch.object(lib, "load_config", return_value=CONFIG), \
              mock.patch.object(lib, "bump_counter"), \
              mock.patch.object(lib, "sync_main", return_value=""), \
              mock.patch.object(lib, "log_event"), \
@@ -222,7 +224,7 @@ class BuildInfraFailureTest(unittest.TestCase):
 
     def _run_build(self, claude_returncode, make_commit):
         with mock.patch.object(lib, "run", side_effect=self._fake_run(claude_returncode, make_commit)), \
-             mock.patch.object(lib, "load_config", return_value={"FORBIDDEN_PATH_REGEX": "migrations/"}), \
+             mock.patch.object(lib, "load_config", return_value=CONFIG), \
              mock.patch.object(lib, "bump_counter"), \
              mock.patch.object(lib, "sync_main", return_value=self.sync_problem), \
              mock.patch.object(lib, "log_event") as mock_log, \
@@ -318,7 +320,7 @@ class ResumeOnRetryTest(unittest.TestCase):
         if branch_exists:
             _git(self.repo_dir, "branch", "auto/issue-1")
         with mock.patch.object(lib, "run", side_effect=self._fake_run), \
-             mock.patch.object(lib, "load_config", return_value={"FORBIDDEN_PATH_REGEX": "migrations/"}), \
+             mock.patch.object(lib, "load_config", return_value=CONFIG), \
              mock.patch.object(lib, "sync_main", return_value=""), \
              mock.patch.object(lib, "log_event"), \
              mock.patch.object(lib, "get_retry_count", return_value=retry), \
@@ -337,6 +339,73 @@ class ResumeOnRetryTest(unittest.TestCase):
 
     def test_retry_starts_fresh_when_the_earlier_work_is_gone(self):
         self.assertEqual(self.resumed_session(retry=1, branch_exists=False), "")
+
+
+class FailedCheckoutTest(unittest.TestCase):
+    """A failed checkout used to go unnoticed, so the Builder worked on main (#127)."""
+
+    setUp = BuildLeavesMainCheckedOutTest.setUp
+    refuse_switch = False
+    said = ""
+
+    def _fake_run(self, cmd, **kwargs):
+        if self.refuse_switch and cmd[1:] == ["checkout", "auto/issue-1"]:
+            return SimpleNamespace(returncode=1, stdout="", stderr="error: cannot switch")
+        if cmd[:3] == ["gh", "issue", "comment"]:
+            self.said = cmd[-1]
+        return BuildLeavesMainCheckedOutTest._fake_run(self, cmd, **kwargs)
+
+    def _assert_no_agent_starts(self, retry, message):
+        with mock.patch.object(lib, "run", side_effect=self._fake_run), \
+             mock.patch.object(lib, "load_config", return_value=CONFIG), \
+             mock.patch.object(lib, "sync_main", return_value=""), \
+             mock.patch.object(lib, "log_event"), \
+             mock.patch.object(lib, "get_retry_count", return_value=retry), \
+             mock.patch.object(lib, "set_state_label") as label, \
+             mock.patch.object(lib, "run_claude") as run_claude, \
+             mock.patch.object(sys, "argv", ["build.py", "1"]):
+            self.assertEqual(build.main(), 1)
+        run_claude.assert_not_called()
+        label.assert_called_once_with("1", "needs-human")
+        self.assertIn(message, self.said)
+        self.assertEqual(_current_branch(self.repo_dir), "main")
+
+    def test_first_try(self):
+        # A leftover lock file, as after a crashed git: git refuses to switch.
+        (self.repo_dir / ".git" / "index.lock").touch()
+        self._assert_no_agent_starts(0, "index.lock")
+
+    def test_retry(self):
+        _git(self.repo_dir, "branch", "auto/issue-1")
+        (self.repo_dir / ".git" / "index.lock").touch()
+        self._assert_no_agent_starts(1, "index.lock")
+
+    def test_retry_keeps_the_earlier_work(self):
+        _git(self.repo_dir, "checkout", "-q", "-b", "auto/issue-1")
+        _git(self.repo_dir, "commit", "-q", "--allow-empty", "-m", "earlier work")
+        earlier = _git(self.repo_dir, "rev-parse", "HEAD").stdout
+        _git(self.repo_dir, "checkout", "-q", "main")
+        self.refuse_switch = True
+        self._assert_no_agent_starts(1, "cannot switch")
+        self.assertEqual(_git(self.repo_dir, "rev-parse", "auto/issue-1").stdout, earlier)
+
+
+class DiffLimitTest(unittest.TestCase):
+    setUp = BuildLeavesMainCheckedOutTest.setUp
+    _fake_run = BuildLeavesMainCheckedOutTest._fake_run
+
+    def test_the_builder_is_told_the_limit_from_the_settings(self):
+        with mock.patch.object(lib, "run", side_effect=self._fake_run), \
+             mock.patch.object(lib, "load_config", return_value={**CONFIG, "MAX_DIFF_LINES": "123"}), \
+             mock.patch.object(lib, "sync_main", return_value=""), \
+             mock.patch.object(lib, "log_event"), \
+             mock.patch.object(lib, "run_claude", return_value=SimpleNamespace(
+                 returncode=0, stdout="", stderr="")) as run_claude, \
+             mock.patch.object(sys, "argv", ["build.py", "1"]):
+            build.main()
+        prompt = run_claude.call_args.args[0]
+        self.assertIn("is under 123 — the gate's", prompt)
+        self.assertNotIn("400", prompt)
 
 
 class GetPriorFeedbackTest(unittest.TestCase):

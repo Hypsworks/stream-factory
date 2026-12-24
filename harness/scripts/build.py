@@ -122,16 +122,22 @@ def main() -> int:
     prior_feedback = get_sent_back_feedback(issue) or (get_prior_feedback(issue) if retry > 0 else "")
 
     session = ""
-    if retry > 0 or prior_feedback:
-        # Retries continue on the existing branch so commits accumulate
-        # across attempts (needed for gate.py's oscillation check). Only
-        # fall back to resetting from main if the branch doesn't exist yet.
-        if lib.run(["git", "checkout", branch]).returncode != 0:
-            lib.run(["git", "checkout", "-B", branch, "main"])
-        else:
-            session = lib.last_build_session(issue)
-    else:
-        lib.run(["git", "checkout", "-B", branch, "main"])
+    # Retries continue on the existing branch so commits accumulate across
+    # attempts (needed for gate.py's oscillation check). It is only made from
+    # main if it doesn't exist: a failed switch must not reset earlier work.
+    resume = (retry > 0 or bool(prior_feedback)) and lib.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"]).returncode == 0
+    checkout = lib.run(["git", "checkout", branch] if resume else ["git", "checkout", "-B", branch, "main"])
+    if checkout.returncode != 0:
+        # An agent started now would work on whatever is checked out, which can be main.
+        detail = (checkout.stderr or checkout.stdout or "").strip()
+        lib.log_event("build_checkout_failed", issue, {"branch": branch, "detail": detail[-2000:]})
+        lib.ask_person(issue, "The Builder could not switch to its branch, so it did not start.", detail)
+        _back_to_main(issue)
+        print(f"BUILD FAILED: git checkout failed: {detail}")
+        return 1
+    if resume:
+        session = lib.last_build_session(issue)
 
     # Outside the repo, so the pictures can never be committed.
     pictures = tempfile.mkdtemp(prefix="factory-screenshots-") if "check" in lib.npm_scripts() else ""
@@ -144,6 +150,7 @@ def main() -> int:
             "BRANCH_NAME": branch,
             "RETRY_COUNT": str(retry),
             "FORBIDDEN_PATH_REGEX": config["FORBIDDEN_PATH_REGEX"],
+            "MAX_DIFF_LINES": config["MAX_DIFF_LINES"],
             "COMMANDS": commands(config.get("BUILDER_TOOLS", DEFAULT_TOOLS)),
             "ISSUE_BODY": issue_body,
             "PRIOR_FEEDBACK": prior_feedback,
