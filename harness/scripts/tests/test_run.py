@@ -133,6 +133,11 @@ class WaitingTest(unittest.TestCase):
         self.assertEqual(run.next_issue("ready", only="9"), "")
         self.assertEqual(run.next_issue("in-review", only="9"), "9")  # already built, so it is finished
 
+    def test_one_put_first_goes_before_older_ones(self):
+        listed = [{"number": 3, "body": "", "labels": []}, {"number": 8, "body": "", "labels": [{"name": lib.FIRST}]}]
+        with mock.patch.object(lib, "run", return_value=SimpleNamespace(returncode=0, stdout=json.dumps(listed))):
+            self.assertEqual(run.next_issue("ready"), "8")
+
 
 class RunJobTest(unittest.TestCase):
     def job(self, args, statuses, code=0, halted=(False,) * 9, calls=0):

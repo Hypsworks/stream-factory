@@ -68,20 +68,29 @@ def run_build_stage(issue: str, build_runner, verify_runner=run_stage) -> int:
     return lib.CANT_START
 
 
-def waiting_for(body: str) -> list[str]:
-    """Issues named on a line like "After: #7, #12" that aren't closed yet. One that
-    can't be read counts as open, so a typo holds the work back instead of rushing it."""
+def named_after(body: str) -> list[str]:
+    """The numbers on lines like "After: #7, #12"."""
     lines = re.findall(r"^[ \t]*after:?[ \t]*(#\d.*)$", body, re.IGNORECASE | re.MULTILINE)
-    named = re.findall(r"#(\d+)", " ".join(lines))
-    return [f"#{n}" for n in named
+    return re.findall(r"#(\d+)", " ".join(lines))
+
+
+def waiting_for(body: str) -> list[str]:
+    """Issues named there that aren't closed yet. One that can't be read counts
+    as open, so a typo holds the work back instead of rushing it."""
+    return [f"#{n}" for n in named_after(body)
             if lib.run(["gh", "issue", "view", n, "--json", "state", "-q", ".state"]).stdout.strip() not in ("CLOSED", "MERGED")]
 
 
+def queue_order(issue: dict) -> tuple[bool, int]:
+    return all(label["name"] != lib.FIRST for label in issue.get("labels", [])), issue["number"]
+
+
 def next_issue(state: str, only: str = "") -> str:
-    """The oldest open issue in this state that isn't waiting for another one, or ""."""
+    """The oldest open issue in this state that isn't waiting for another one, or "".
+    One a person put first goes before the older ones."""
     listed = lib.run(["gh", "issue", "list", "--state", "open", "--label", f"state:{state}",
-                      "--limit", "200", "--json", "number,body"])
-    for issue in sorted(json.loads(listed.stdout or "[]") if listed.returncode == 0 else [], key=lambda i: i["number"]):
+                      "--limit", "200", "--json", "number,body,labels"])
+    for issue in sorted(json.loads(listed.stdout or "[]") if listed.returncode == 0 else [], key=queue_order):
         number = str(issue["number"])
         if only and number != only:
             continue
@@ -102,7 +111,7 @@ def resume_review(issue: str, verify_runner=run_stage) -> bool:
 
 
 def create_labels() -> None:
-    for name in ("type:auto-detected", "risk:low", "risk:medium", "risk:high", *(f"retry:{n}" for n in range(1, 10)),
+    for name in ("type:auto-detected", lib.FIRST, "risk:low", "risk:medium", "risk:high", *(f"retry:{n}" for n in range(1, 10)),
                  *(f"state:{s}" for s in lib._STATES)):
         lib.run(["gh", "label", "create", name])  # fails harmlessly when it already exists
 
