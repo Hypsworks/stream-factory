@@ -51,6 +51,10 @@ A failure doesn't send the work back, since the Builder may not be allowed to
 change those files. The report warns about it with the last lines of its output,
 and the work is never merged by itself.
 
+If main has moved since a branch started, the approved work is also combined with the newest main in the
+review's temporary copy and checked there; a conflict or a new failure goes back to the Builder, while a
+main that fails by itself or can't be fetched stops for a person.
+
 Agents run without your personal Claude settings: no plugins, no claude.ai
 connectors and no MCP servers. The target repo's own `CLAUDE.md` still applies.
 

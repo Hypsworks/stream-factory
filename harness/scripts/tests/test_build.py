@@ -441,6 +441,57 @@ class DiffLimitTest(unittest.TestCase):
         self.assertNotIn("400", prompt)
 
 
+class CombinedWithMainTest(unittest.TestCase):
+    """Sent back over the newest main, the Builder starts with it merged in (#139)."""
+
+    setUp = BuildLeavesMainCheckedOutTest.setUp
+    _fake_run = BuildLeavesMainCheckedOutTest._fake_run
+
+    def start(self, main_file, reason=f"REASON: {lib.TOGETHER}, the tests failed"):
+        """What the Builder finds when it starts, after main got main_file."""
+        for branch, name in (("auto/issue-1", "file.txt"), ("main", main_file)):
+            _git(self.repo_dir, "checkout", "-q", *(["-b"] if branch != "main" else []), branch)
+            (self.repo_dir / name).write_text(f"{branch}\n", encoding="utf-8")
+            _git(self.repo_dir, "add", ".")
+            _git(self.repo_dir, "commit", "-q", "-m", branch)
+        seen = {}
+
+        def agent(prompt, *args, **kwargs):
+            seen.update(prompt=prompt, status=_git(self.repo_dir, "status", "--porcelain").stdout,
+                        has_main=not subprocess.run(["git", "merge-base", "--is-ancestor", "main", "HEAD"],
+                                                    cwd=self.repo_dir).returncode)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with mock.patch.object(lib, "run", side_effect=self._fake_run), \
+             mock.patch.object(lib, "load_config", return_value=CONFIG), \
+             mock.patch.object(lib, "sync_main", return_value=""), \
+             mock.patch.object(lib, "log_event"), \
+             mock.patch.object(lib, "issue_events", return_value=[{"event": "verify_reject_retry", "reason": reason}]), \
+             mock.patch.object(lib, "get_retry_count", return_value=1), \
+             mock.patch.object(lib, "run_claude", side_effect=agent), \
+             mock.patch.object(sys, "argv", ["build.py", "1"]):
+            build.main()
+        return seen
+
+    def test_main_is_merged_before_the_builder_starts(self):
+        seen = self.start("other.txt")
+        self.assertTrue(seen["has_main"])
+        self.assertIn("newest main is now merged", seen["prompt"])
+
+    def test_the_builder_gets_the_conflict_and_nothing_is_left_behind(self):
+        seen = self.start("file.txt")
+        self.assertIn("UU file.txt", seen["status"])
+        self.assertIn("conflict: file.txt", seen["prompt"])
+        # It gave up without solving it: the clone must still get back to a clean main.
+        self.assertEqual(_current_branch(self.repo_dir), "main")
+        self.assertEqual(_git(self.repo_dir, "status", "--porcelain").stdout, "")
+
+    def test_other_rejections_leave_the_branch_alone(self):
+        seen = self.start("other.txt", "REASON: the test does not test it")
+        self.assertFalse(seen["has_main"])
+        self.assertNotIn("newest main", seen["prompt"])
+
+
 class GetPriorFeedbackTest(unittest.TestCase):
     """Tests for issue #44: get_prior_feedback() used to call json.loads()
     on `gh issue view`'s output unconditionally. lib.run() never raises on
