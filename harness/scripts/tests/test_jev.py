@@ -37,7 +37,9 @@ class JevTest(unittest.TestCase):
                          ["It works on a phone.", "It is blue."])
         for about_tests in ("A test checks that it is blue.", "Tests cover each of these.", "Unit tests for it.",
                             "Add a test for that.", "Each of these has a test.", "This is covered by tests.",
-                            "The existing tests still pass.", "Test that it opens."):
+                            "The existing tests still pass.", "Test that it opens.", "Each case has a test.",
+                            "Each requirement has its own test.", "A regression test covers it.",
+                            "The new behaviour is tested.", "With a test for that."):
             with self.subTest(about_tests):
                 self.assertEqual(self.asked(f"It is blue. {about_tests}"), ["It is blue."])
                 self.assertEqual(self.asked(f"{about_tests} It is blue."), ["It is blue."])
@@ -45,6 +47,7 @@ class JevTest(unittest.TestCase):
     def test_only_the_part_about_the_test_is_left_out(self):
         for line, rest in (("It is blue, with a test for that.", "It is blue."),
                            ("It is blue with tests", "It is blue"),
+                           ("It is blue, with a regression test.", "It is blue."),
                            ("It is blue, and a test checks it.", "It is blue."),
                            ("It is blue; tests cover it.", "It is blue."),
                            ("It is blue (with a test) on phones.", "It is blue on phones."),
@@ -71,15 +74,25 @@ class JevTest(unittest.TestCase):
                      "Each row, with a test for each, shows the name.",
                      "Each row — with a test for each — shows the name.",
                      "When it starts, a test is sent to the overlay.",
+                     "Every change that has a test is merged.",
+                     "The button that is tested.",
+                     "Each page has a test button.",
+                     "The button label is Test.",
                      "If it fails, tests are run again."):
             with self.subTest(line):
                 self.assertEqual(self.asked(line), [line])
 
     def test_dots_that_end_no_sentence(self):
         for line in ("Use a colour, e.g. Blue, i.e. Not red.", "It reads config.env and README.md on version 1.16.0 or newer.",
-                     "It is faster vs. The old one, approx. 2 times.", "It shows No. 5 first."):
+                     "It is faster vs. The old one, approx. 2 times.", "It shows No. 5 first.",
+                     "Show max. 5 rows.", "Wait min. 2 seconds on ver. 3 or v. 4.", "It resets at 5 p.m. UTC.",
+                     "It opens at 9 a.m. Monday.", "Prices are in U.S. Dollars."):
             with self.subTest(line):
                 self.assertEqual(self.asked(line), [line])
+
+    def test_an_abbreviation_can_still_end_a_sentence(self):
+        self.assertEqual(self.asked("It resets at 5 p.m. Tests cover it. It names OBS etc. The rest is hidden."),
+                         ["It resets at 5 p.m.", "It names OBS etc.", "The rest is hidden."])
 
     def test_a_doubt_names_the_line_a_sentence_is_from(self):
         line = "The page opens. It also works there."

@@ -23,21 +23,33 @@ def ask(state: dict, questions: dict[str, str], key: str) -> dict[str, float]:
 
 
 # Where one sentence ends and the next begins. A dot inside a file name or a version number has no space after it.
-SENTENCE_END = re.compile(
-    r"""(?<=[.!?])(?<!\be\.g\.)(?<!\bi\.e\.)(?<!\bvs\.)(?<!\bcf\.)(?<!\bapprox\.)(?<!\bincl\.)"""
-    r"""(?<!\bMr\.)(?<!\bMrs\.)(?<!\bMs\.)(?<!\bDr\.)(?<!\bSt\.)(?<!\b[Nn]o\.(?=\s+\d))"""
-    r"""\s+(?=[A-Z0-9"'`(*\[]|[\w-]+\.\w)""")
+SENTENCE_END = re.compile(r"""(?<=[.!?])\s+(?=[A-Z0-9"'`(*\[]|[\w-]+\.\w)""")
+# Abbreviations that something always follows.
+NEVER_LAST = re.compile(r"\b(?:e\.g|i\.e|vs|cf|approx|incl|excl|Mr|Mrs|Ms|Dr|Prof)\.$")
+# Ones that can also end a sentence, such as "p.m.", "U.S." or "max.": only a usual first word after them splits.
+MAY_BE_LAST = re.compile(r"(?:\b[A-Za-z]\.[A-Za-z]|\b[A-Z]|\b(?:etc|max|min|ver|sec|resp|fig|St|Jr|Sr|Inc|Ltd))\.$")
+FIRST_WORD = re.compile(r"(?:The|It|Its|A|An|This|That|These|Those|Each|Every|All|Both|Tests?|Unit|New|Existing|"
+                        r"Regression|With|There|If|When|Add|Write|And|But|Also|Then|So|In|On)\b")
 
 # "test" as the thing asked for, not as in "test server" or "test builds": what follows tells them apart.
-A_TEST = r"(?:(?:a|an|the|its|new|unit|automated|matching|all|existing|each|every|some|more)\s+)*tests?\b"
+A_TEST = (r"(?:(?:a|an|the|its|own|new|separate|unit|regression|integration|smoke|end-to-end|automated|matching|"
+          r"corresponding|dedicated|extra|another|one|all|existing|each|every|some|more)\s+)*tests?\b")
 DOES = (r"(?=\s+(?:(?:also|still|then|now|each)\s+)?(?:(?:cover|check|show|prove|fail|pass|exercise|verify|verifie|"
         r"confirm|assert|make|catch|should|must|will|is|are)(?:s|es)?|for|that|which|of|covering)\b)")
 NAMED = rf"(?:{DOES}|(?=\s*(?:[.,;:!?)]|$)))"
 TESTED = rf"(?:tested(?=\s*(?:[.,;:!?)]|$))|covered\s+(?:by|with)\s+{A_TEST}{NAMED})"
+# Nothing more than who the test is for, up to the end of the sentence.
+ENDS = r"(?:\s+for\s+(?:that|it|this|them|each|both))?(?:\s+too)?\s*[.!?]?$"
+# A few words naming what is tested, with no "that", "with" or the like, which would start describing which one.
+SUBJECT = (r"(?:each|every|all|both|this|these|that|it|they|the)\b"
+           r"(?:\s+(?!(?:that|which|who|where|when|if|unless|with|without|and|or|but|is|are|has|have)\b)[\w'-]+){0,4}?")
 TEST_SENTENCE = re.compile(
     rf"^\W*(?:(?:and|also),?\s+)?(?:(?:(?:add|write|include|extend|update)\s+|there\s+(?:is|are)\s+)?{A_TEST}{NAMED}"
+    rf"|(?:with|plus)\s+{A_TEST}{ENDS}"
     rf"|(?:each|every|all|both|this|these|that|it)\b(?:\s+of\s+\w+)?\s+(?:is|are|has|have|gets?)\s+(?:also\s+)?"
-    rf"(?:{A_TEST}{NAMED}|{TESTED}))", re.IGNORECASE)
+    rf"(?:{A_TEST}{NAMED}|{TESTED})"
+    rf"|{SUBJECT}\s+(?:(?:has|have|gets?)\s+(?:also\s+)?{A_TEST}"
+    rf"|(?:is|are|gets?)\s+(?:also\s+)?(?:tested|covered\s+(?:by|with)\s+{A_TEST})){ENDS})", re.IGNORECASE)
 # What a test is asked to do, as in "a test checks it".
 CHECKS = (r"(?=\s+(?:(?:also|still|then|now|each)\s+)?"
           r"(?:(?:covers?|checks?|shows?|proves?|confirms?|asserts?|verify|verifies|makes? sure)|for)\b)")
@@ -74,6 +86,18 @@ def without_tests(sentence: str) -> str:
     return sentence
 
 
+def split_sentences(line: str) -> list[str]:
+    found, start = [], 0
+    for gap in SENTENCE_END.finditer(line):
+        before, after = line[:gap.start()], line[gap.end():]
+        numbered = after[0].isdigit() and re.search(r"\b(?:[Nn]o|v|ver)\.$", before)
+        if numbered or NEVER_LAST.search(before) or (MAY_BE_LAST.search(before) and not FIRST_WORD.match(after)):
+            continue
+        found.append(line[start:gap.start()])
+        start = gap.end()
+    return found + [line[start:]]
+
+
 def requirements(issue_text: str) -> dict[str, str]:
     """The sentences to ask about, each under the name a doubt about it gets.
     The whole text when the issue has no list, and nothing when the list is all about tests."""
@@ -83,7 +107,7 @@ def requirements(issue_text: str) -> dict[str, str]:
         return {issue_text.strip(): issue_text.strip()}
     found = {}
     for point in points:
-        sentences = SENTENCE_END.split(point)
+        sentences = split_sentences(point)
         # Tests are run, and the reviewer reads them. Jev only gets the code.
         for sentence in filter(None, map(without_tests, sentences)):
             # One of several may only make sense next to the others, as in "It also works there."
