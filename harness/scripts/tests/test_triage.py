@@ -27,17 +27,18 @@ def answers(**likely):
 
 
 LOW = ["--add-label", "risk:low,state:ready", "--remove-label", "state:triage"]
+MEDIUM = ["--add-label", "risk:medium,state:ready", "--remove-label", "state:triage"]
 HIGH = ["--add-label", "risk:high,state:triage"]
 
 
 class TriageTest(unittest.TestCase):
-    def triage(self, issues, *replies, gh_code=0, edit_code=0, key="k"):
+    def triage(self, issues, *replies, gh_code=0, edit_code=0, key="k", **config):
         """Returns (exit code, labels set, logged events, requests sent to Jev)."""
         gh = lambda cmd: SimpleNamespace(returncode=gh_code if cmd[1] == "api" else edit_code, stdout=json.dumps(issues), stderr="")
         replies = [r if isinstance(r, Exception) else io.BytesIO(r.encode()) for r in replies]
         with mock.patch.object(lib, "run", side_effect=gh) as run, \
              mock.patch.object(lib, "run_claude") as claude, \
-             mock.patch.object(lib, "load_config", return_value={"TYPESAFE_API_KEY": key} if key else {}), \
+             mock.patch.object(lib, "load_config", return_value={"TYPESAFE_API_KEY": key, **config} if key else {}), \
              mock.patch.object(lib, "log_event") as log, \
              mock.patch.object(lib, "is_halted", return_value=False), \
              mock.patch.object(jev.urllib.request, "urlopen", side_effect=replies) as sent:
@@ -47,8 +48,15 @@ class TriageTest(unittest.TestCase):
         self.comments = [c.args[0][3] for c in run.call_args_list if c.args[0][2] == "comment"]
         return code, edits, [c.args[0] for c in log.call_args_list], [c.args[0] for c in sent.call_args_list]
 
+    def test_holds_only_what_a_person_prepares_unless_nobody_reviews(self):
+        care = answers(sign_in=0.9, deletes_data=0.9, security_problem=0.9)
+        self.assertEqual(self.triage([issue(1)], care)[1], [["1", *MEDIUM]])
+        self.assertEqual(self.triage([issue(1)], care, AUTO_MERGE="true")[1], [["1", *HIGH]])
+        for wait in triage.WAIT:
+            self.assertEqual(self.triage([issue(1)], answers(sign_in=0.9, **{wait: 0.9}))[1], [["1", *HIGH]])
+
     def test_starts_low_risk_and_holds_the_rest(self):
-        code, edits, events, sent = self.triage([issue(1), issue(2), issue(3)], answers(), answers(database=0.9), answers(sign_in=0.3))
+        code, edits, events, sent = self.triage([issue(1), issue(2), issue(3)], answers(), answers(database=0.9), answers(hosting=0.3))
         self.assertEqual((code, events), (0, ["triage_complete"] * 3))
         self.assertEqual(edits, [["1", *LOW], ["2", *HIGH], ["3", *HIGH]])
         self.assertEqual(self.comments, ["2", "3"])

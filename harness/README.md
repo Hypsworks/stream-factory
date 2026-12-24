@@ -72,6 +72,10 @@ the user and the paths in both, then as root:
 cp service/stream-factory.service /etc/systemd/system/ && cp service/factory /usr/local/bin/
 systemctl daemon-reload && systemctl enable stream-factory && factory on
 ```
+For Discord messages when it stops, needs you or has something to merge, run
+`service/set-discord-webhook.sh` as root and paste the address of a webhook you
+made in your channel. It can't tell you about a power cut: nothing runs then.
+
 It then picks up new issues by itself (see `scripts/triage.py`), and builds
 whatever gets the `state:ready` label. When a limit stops it, it
 stays off, also after a restart, until `factory on`. While it is on, `--job` is
@@ -96,7 +100,7 @@ user, so code they write could read another repo's sign-in.
 
 ## State machine (issue labels)
 ```
-state:triage  -> waits for a person: risky, or filed by the Scanner
+state:triage  -> waits for a person: needs preparing, or filed by the Scanner
 state:ready   -> queued for Builder
 state:in-progress -> Builder actively working
 state:in-review   -> Builder done, waiting on gate + Verifier
@@ -105,9 +109,13 @@ state:needs-human -> stuck, retries exhausted, or oscillation detected
 (closed)      -> Verifier approved, merged
 ```
 Plus a `retry:N` label tracking attempt count per issue, and a
-`risk:low`/`risk:high` label from the Triager (see below). With the Triager on, a
-new issue needs no label: a low-risk one starts by itself, a risky one gets a
-comment and waits until you add `state:ready`.
+risk label from the Triager (see below). With the Triager on, a new issue needs no label:
+- `risk:low` starts by itself.
+- `risk:medium` also starts, with a comment on what to look at before merging: it
+  touches logins, permissions, saved data or a security problem.
+- `risk:high` gets a comment and waits until you add `state:ready`: a person has
+  to prepare it (database, password, hosting), or it is about the factory's own
+  rules. With `AUTO_MERGE=true` everything that isn't low waits.
 
 ## Files
 - `prompts/*.md` — the actual instructions given to each agent. Only the
@@ -124,7 +132,7 @@ comment and waits until you add `state:ready`.
   author works on the repo (strangers' issues are ignored, so it is safe on a
   public one). It asks Jev (TypeSafe) a few yes/no questions about each, such as
   "does it need a database change?". Anything
-  but a clear no to all of them makes it `risk:high`. The issue's title and text
+  but a clear no counts as a yes. The issue's title and text
   are sent to TypeSafe. It is a hint, not a safety check: it reads only the
   issue, not the code. The gate still blocks forbidden paths.
 - `scripts/jev.py` — the questions to Jev. Before the review, `verify.py` asks it

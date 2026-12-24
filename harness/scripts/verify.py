@@ -365,6 +365,7 @@ def main() -> int:
                  f"{lib.READY_NOTE}: {link}\n\n{done}\n\nTo send it back, comment here with what to change, then add the `state:ready` label."])
         lib.set_state_label(issue, "awaiting-merge")
         lib.log_event("verify_awaiting_merge", issue, {"pr": pr})
+        lib.tell_about(issue, "✅ **Ready for you to merge.**")
         print("APPROVED, waiting for a person to merge")
         return 0
 

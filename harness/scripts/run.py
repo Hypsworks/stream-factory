@@ -100,7 +100,7 @@ def resume_review(issue: str, verify_runner=run_stage) -> bool:
 
 
 def create_labels() -> None:
-    for name in ("type:auto-detected", "risk:low", "risk:high", *(f"retry:{n}" for n in range(1, 10)),
+    for name in ("type:auto-detected", "risk:low", "risk:medium", "risk:high", *(f"retry:{n}" for n in range(1, 10)),
                  *(f"state:{s}" for s in lib._STATES)):
         lib.run(["gh", "label", "create", name])  # fails harmlessly when it already exists
 
