@@ -133,6 +133,14 @@ def sync_main() -> str:
 CANT_START = 3  # exit code: an issue waits for another one, or main could not be updated
 
 
+def npm_scripts() -> dict:
+    """The "scripts" of the package.json in the current folder, or none."""
+    try:
+        return json.loads(Path("package.json").read_text(encoding="utf-8")).get("scripts", {})
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
 # --- claude calls and usage limits ---
 
 _USAGE_LIMIT_RE = re.compile(r"hit your .{0,40}limit|(usage|session) limit", re.IGNORECASE)
@@ -173,17 +181,18 @@ def _log_claude_call(result, stage: str, issue: str) -> None:
 ISOLATION_FLAGS = ["--setting-sources", "project", "--strict-mcp-config"]
 
 
-def run_claude(prompt: str, tools: str, stage: str, issue: str = "-", resume: str = "") -> subprocess.CompletedProcess:
+def run_claude(prompt: str, tools: str, stage: str, issue: str = "-", resume: str = "",
+               env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     if is_halted():
         return subprocess.CompletedProcess(["claude"], 1, "", "stopped by halt.lock")
     cmd = ["claude", "-p", prompt, "--allowedTools", tools, "--output-format", "json", *ISOLATION_FLAGS]
     model = load_config(CONFIG_FILE).get("CLAUDE_MODEL") if CONFIG_FILE.exists() else ""
     if model:
         cmd += ["--model", model]
-    result = run([*cmd, "--resume", resume] if resume else cmd, until_halted=True)
+    result = run([*cmd, "--resume", resume] if resume else cmd, until_halted=True, env=env)
     if resume and result.returncode != 0 and "No conversation found" in (result.stdout or "") + (result.stderr or ""):
         # Claude Code deletes old sessions, and they only exist on the machine that ran them.
-        result = run(cmd, until_halted=True)
+        result = run(cmd, until_halted=True, env=env)
     _log_claude_call(result, stage, issue)
     bump_counter("daily_claude_calls")
     if usage_limited(result):

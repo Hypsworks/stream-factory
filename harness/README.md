@@ -33,6 +33,11 @@ files after the tests. Exit code 1 sends the work back to the Builder, anything
 else but 0 stops for a person. PNGs it saves in `$SCREENSHOTS` are shown to the
 Verifier and posted on the pull request, from a `screenshots` branch.
 
+The Builder is told to run the same script itself and, when its change is
+visible, to look at the pictures before it finishes. Its `$SCREENSHOTS` is a
+temporary folder outside the repo, deleted afterwards, so they are never
+committed. This needs `npm run` and `Read` among its tools, as by default.
+
 If it has a `prove` script, one that breaks the project on purpose to show that
 its check notices, it runs after the Verifier approves, in the same fresh copy.
 A failure doesn't send the work back, since the Builder may not be allowed to

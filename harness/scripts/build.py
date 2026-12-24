@@ -7,8 +7,11 @@ run.py can capture it the same way).
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import lib
@@ -124,6 +127,9 @@ def main() -> int:
     else:
         lib.run(["git", "checkout", "-B", branch, "main"])
 
+    # Outside the repo, so the pictures can never be committed.
+    pictures = tempfile.mkdtemp(prefix="factory-screenshots-") if "check" in lib.npm_scripts() else ""
+
     template = PROMPTS_DIR.joinpath("builder.md").read_text(encoding="utf-8")
     prompt = render(
         template,
@@ -134,12 +140,19 @@ def main() -> int:
             "FORBIDDEN_PATH_REGEX": config["FORBIDDEN_PATH_REGEX"],
             "ISSUE_BODY": issue_body,
             "PRIOR_FEEDBACK": prior_feedback,
+            "SCREENSHOTS": pictures,
         },
     )
 
     lib.set_state_label(issue, "in-progress")
     before_sha = lib.run(["git", "rev-parse", "HEAD"]).stdout.strip()
-    claude_result = lib.run_claude(prompt, config.get("BUILDER_TOOLS", DEFAULT_TOOLS), "build", issue, session)
+    # Set for the whole agent: a "SCREENSHOTS=... npm run" command is not one the Builder may run.
+    env = {**os.environ, "SCREENSHOTS": pictures} if pictures else None
+    try:
+        claude_result = lib.run_claude(prompt, config.get("BUILDER_TOOLS", DEFAULT_TOOLS), "build", issue, session, env=env)
+    finally:
+        if pictures:
+            shutil.rmtree(pictures, ignore_errors=True)
     after_sha = lib.run(["git", "rev-parse", "HEAD"]).stdout.strip()
     commits_made = after_sha != before_sha
 
