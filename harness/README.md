@@ -85,6 +85,23 @@ finished job over all repos gets one question, counted in the daily limit: what 
 help most? The answer goes on that job's issue with totals only, better or worse than the ten before, and
 `factory:lesson` unless it is "Nothing". A limit, `halt.lock` or a failed call skips that ten.
 
+## Numbers for a website
+Set both in `config.env` (without them nothing happens):
+```bash
+NUMBERS_REPO=owner/name              # the website's repo
+NUMBERS_FILE=data/factory.json       # the file in it
+```
+While `run.py` keeps running (not with `--job`), it saves this file on that repo's `main` branch, at most once
+a day: `{"date": "2026-12-24", "merged": 19, "repos": 4, "builds": 26, "sentBack": 4}`. **Saving may publish
+that website**, if it deploys from `main`, and no review or pull request comes first, whatever `AUTO_MERGE` says.
+
+The numbers are totals over all repos: the factory's pull requests that GitHub says are merged, repos with at
+least one, finished builds, and builds the reviewer sent back (from the logs). The file holds no name or other
+text. Nothing is saved when no number changed, a number or the saved file can't be read, or a total is lower
+than the saved one; the log says why (`numbers_not_saved`). After a failure it tries again the next day. A file
+that is already there must hold these four numbers. It is written through GitHub with the sign-in `run.py`
+itself has (not a repo's `GH_CONFIG_DIR`), without a clone or an AI call.
+
 ## Work in order
 Put a line like `After: #7, #12` in an issue and it waits until those are closed.
 The rest of the queue carries on, oldest first.
