@@ -75,6 +75,23 @@ class ForbiddenPathTest(GateCheckTestBase):
         self.assertIn("forbidden path", reason)
         self.assertIn("migrations/0001.sql", reason)
 
+    def test_rejects_moving_or_deleting_a_forbidden_file(self):
+        for change in (["mv", "migrations/0001.sql", "test_moved.py"], ["rm", "-q", "migrations/0001.sql"]):
+            with self.subTest(change[0]):
+                _git(self.repo_dir, "checkout", "-q", "base")
+                (self.repo_dir / "migrations").mkdir(exist_ok=True)
+                (self.repo_dir / "migrations" / "0001.sql").write_text("ALTER TABLE x ADD y;\n" * 5, encoding="utf-8")
+                _git(self.repo_dir, "add", ".")
+                _git(self.repo_dir, "commit", "-q", "--allow-empty", "-m", "protected file")
+                _git(self.repo_dir, "checkout", "-q", "-B", "auto/issue-1")
+                _git(self.repo_dir, *change)
+                _git(self.repo_dir, "commit", "-q", "-m", "take it away")
+
+                passed, reason = self._check_gate()
+
+                self.assertFalse(passed)
+                self.assertIn("migrations/0001.sql", reason)
+
     def test_allows_non_forbidden_path(self):
         (self.repo_dir / "test_thing.py").write_text("import unittest\nX = 1\n", encoding="utf-8")
         _git(self.repo_dir, "add", ".")

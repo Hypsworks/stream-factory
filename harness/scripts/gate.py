@@ -35,7 +35,8 @@ def check_gate(issue, branch: str, base: str, config: dict) -> tuple[bool, str]:
     lib.run(["git", "fetch", "origin", branch])
     lib.run(["git", "checkout", branch])
 
-    changed = lib.run(["git", "diff", "--name-only", base, branch]).stdout.splitlines()
+    # --no-renames: a file moved away counts under its old name too
+    changed = lib.run(["git", "diff", "--name-only", "--no-renames", base, branch]).stdout.splitlines()
     changed = [f for f in changed if f]
 
     # 1. forbidden paths
