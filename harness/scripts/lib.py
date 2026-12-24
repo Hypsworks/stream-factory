@@ -17,6 +17,7 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -70,6 +71,8 @@ MAX_RUN_SECONDS = 1800  # for one agent or test run, so one that hangs can't blo
 def _run_until_halted(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
     """Like subprocess.run, but ends within about a second of halt.lock appearing, or after MAX_RUN_SECONDS."""
     deadline = time.monotonic() + MAX_RUN_SECONDS
+    # Agents and tests must not find the running factory's stop file and counters: on its own repo, tests use the same names.
+    kwargs["env"] = {k: v for k, v in (kwargs.get("env") or os.environ).items() if not k.startswith("HARNESS_")}
     if kwargs.pop("capture_output", False):
         kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     # Its own process group on POSIX, so _kill_tree reaches its children too.
@@ -227,6 +230,26 @@ def last_build_session(issue) -> str:
     return builds[-1].get("session_id", "") if builds else ""
 
 
+def tell_person(text: str) -> None:
+    """Send a Discord message, if DISCORD_WEBHOOK is set. A failure never gets in the way of the work."""
+    try:
+        url = load_config(CONFIG_FILE).get("DISCORD_WEBHOOK", "")
+        if not url:
+            return
+        # Discord refuses Python's own User-Agent. No mentions: issue titles can hold "@everyone".
+        body = json.dumps({"content": text[:1900], "allowed_mentions": {"parse": []}}).encode()
+        urllib.request.urlopen(urllib.request.Request(url, body, {
+            "Content-Type": "application/json", "User-Agent": "stream-factory"}), timeout=10).close()
+    except (OSError, ValueError) as error:  # only its kind: the text can hold the secret address
+        print(f"no Discord message sent: {type(error).__name__}")
+
+
+def tell_about(issue, what: str) -> None:
+    """The same, with the issue's title and link."""
+    seen = run(["gh", "issue", "view", str(issue), "--json", "title,url", "-q", '.title + "\n" + .url']).stdout
+    tell_person(f"{what}\n{seen}")
+
+
 def ask_person(issue, what: str, detail: str) -> None:
     """Hand the issue to a person, and say on it what happened and what they can do."""
     set_state_label(issue, "needs-human")
@@ -235,6 +258,7 @@ def ask_person(issue, what: str, detail: str) -> None:
     run(["gh", "issue", "comment", str(issue), "--body",
          f"**Stopped: this needs a person.** {what}{shown}\n\nNothing was merged. To try again, comment with what to "
          "change (if anything) and add the `state:ready` label."])
+    tell_about(issue, f"✋ **Needs you.** {what}")
 
 
 def is_halted() -> bool:
