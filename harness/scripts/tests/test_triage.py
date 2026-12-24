@@ -23,12 +23,15 @@ def issue(number, *labels, author="OWNER", **extra):
 
 
 def answers(**likely):
-    return json.dumps({"answers": {name: {"type": "noul", "noul": likely.get(name, 0.02)} for name in triage.RISKS}})
+    return json.dumps({"answers": {name: {"type": "noul", "noul": likely.get(name, 0.02)} for name in triage.RISKS | triage.OPEN}})
 
 
 LOW = ["--add-label", "risk:low,state:ready", "--remove-label", "state:triage"]
 MEDIUM = ["--add-label", "risk:medium,state:ready", "--remove-label", "state:triage"]
 HIGH = ["--add-label", "risk:high,state:needs-approval", "--remove-label", "state:triage"]
+HELD_LOW = ["--add-label", "risk:low,state:needs-approval", "--remove-label", "state:triage"]
+HELD_MEDIUM = ["--add-label", "risk:medium,state:needs-approval", "--remove-label", "state:triage"]
+UNCLEAR, CHOICE = "it is unclear what the result should be", "there is a choice to make"
 
 
 class TriageTest(unittest.TestCase):
@@ -46,6 +49,7 @@ class TriageTest(unittest.TestCase):
         claude.assert_not_called()
         edits = [c.args[0][3:] for c in run.call_args_list if c.args[0][2] == "edit"]
         self.comments = [c.args[0][3] for c in run.call_args_list if c.args[0][2] == "comment"]
+        self.bodies = [c.args[0][5] for c in run.call_args_list if c.args[0][2] == "comment"]
         return code, edits, [c.args[0] for c in log.call_args_list], [c.args[0] for c in sent.call_args_list]
 
     def test_holds_only_what_a_person_prepares_unless_nobody_reviews(self):
@@ -62,16 +66,56 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(self.comments, ["2", "3"])
         body = json.loads(sent[0].data)
         self.assertEqual(body["state"], {"request": {"title": "Bug", "body": "It breaks."}})
-        self.assertEqual(set(body["questions"]), set(triage.RISKS))
+        self.assertEqual(set(body["questions"]), set(triage.RISKS) | set(triage.OPEN))
 
     def test_only_people_who_work_on_the_repo_can_start_work(self):
         ignored = [issue(1, author="NONE"), issue(2, author="CONTRIBUTOR"), issue(3, pull_request={}), issue(4, "state:ready"),
                    issue(5, "state:needs-human"), issue(6, "risk:low"), issue(7, "state:needs-approval")]
         self.assertEqual(self.triage(ignored), (0, [], [], []))
-        held = ["--add-label", "risk:low,state:needs-approval", "--remove-label", "state:triage"]
         for waiting in (issue(1, "state:triage", author="NONE"), issue(1, "state:triage", "type:auto-detected")):
-            self.assertEqual(self.triage([waiting], answers())[1], [["1", *held]])
+            self.assertEqual(self.triage([waiting], answers())[1], [["1", *HELD_LOW]])
         self.assertEqual(self.triage([issue(1, "enhancement", body=None)], answers())[1], [["1", *LOW]])
+
+    def held_comment(self, why):
+        return (f"Not started by itself, because {why}. Please read it. Write what is missing into the issue text. "
+                "To approve it, add the `state:ready` label.")
+
+    def test_clear_issue_starts_without_a_comment(self):
+        self.assertEqual(self.triage([issue(1)], answers())[1], [["1", *LOW]])
+        self.assertEqual(self.comments, [])
+
+    def test_holds_what_the_owner_has_to_decide(self):
+        for given, why in (({"unclear_result": 0.9}, UNCLEAR), ({"open_choice": 0.7}, CHOICE),
+                           ({"unclear_result": 0.9, "open_choice": 0.9}, f"{UNCLEAR}, and {CHOICE}")):
+            with self.subTest(given=given):
+                self.assertEqual(self.triage([issue(1)], answers(**given))[1], [["1", *HELD_LOW]])
+                self.assertEqual((self.comments, self.bodies), (["1"], [self.held_comment(why)]))
+
+    def test_doubt_does_not_hold(self):
+        for doubt in (0.3, 0.5, 0.69, float("nan")):
+            with self.subTest(doubt=doubt):
+                self.assertEqual(self.triage([issue(1)], answers(unclear_result=doubt, open_choice=doubt))[1], [["1", *LOW]])
+                self.assertEqual(self.comments, [])
+
+    def test_unclear_and_risky_gets_one_comment_and_keeps_its_risk_label(self):
+        for risk, labels in (("sign_in", HELD_MEDIUM), ("database", HIGH)):
+            with self.subTest(risk=risk):
+                self.assertEqual(self.triage([issue(1)], answers(unclear_result=0.9, **{risk: 0.9}))[1], [["1", *labels]])
+                self.assertEqual(self.bodies, [self.held_comment(f"{UNCLEAR}, and it may involve: {risk.replace('_', ' ')}")])
+
+    def test_unclear_keeps_the_quiet_rules_for_strangers_and_the_scanner(self):
+        for waiting in (issue(1, "state:triage", author="NONE"), issue(1, "state:triage", "type:auto-detected")):
+            self.assertEqual(self.triage([waiting], answers(unclear_result=0.9))[1], [["1", *HELD_LOW]])
+            self.assertEqual(self.comments, [])
+
+    def test_approved_issue_is_not_held_again(self):
+        for approved in (issue(1, "risk:low", "state:ready"), issue(1, "state:triage", "state:ready")):
+            self.assertEqual(self.triage([approved]), (0, [], [], []))
+
+    def test_no_answer_to_an_open_question_is_no_answer(self):
+        partial = json.dumps({"answers": {name: {"noul": 0.02} for name in triage.RISKS}})
+        code, edits, events, _ = self.triage([issue(1)], partial)
+        self.assertEqual((code, edits, events), (1, [], ["triage_infra_failure"]))
 
     def test_failed_label_is_reported_without_a_comment(self):
         code, _, events, _ = self.triage([issue(1)], answers(database=1), edit_code=1)

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Sorts new issues by risk with Jev, a model that only answers typed questions.
+"""Sorts new issues with Jev, a model that only answers typed questions.
 The code below decides what the answers mean. An issue filed by someone who works
 on the repo starts by itself, unless a person has to prepare something first or
-nobody looks at the result before it is merged. Anything else gets state:needs-approval
+nobody looks at the result before it is merged, or it leaves something open that the
+owner has to decide. Anything else gets state:needs-approval
 and waits for a person to add state:ready. Usage: triage.py"""
 from __future__ import annotations
 
@@ -30,6 +31,14 @@ RISKS = {
 WAIT = {"database", "secrets", "hosting", "agent_freedom", "skips_check"}
 # shortcut: anything but a clear no counts as a risk; tune on real requests once there are some
 CLEAR_NO = 0.3
+# What the owner has to decide before it is built. Not risks: the risk label ignores them.
+OPEN = {
+    "unclear_result": "Does `request` fail to say what the result should be?",
+    "open_choice": "Does `request` name several options without choosing one of them?",
+}
+MISSING = {"unclear_result": "it is unclear what the result should be", "open_choice": "there is a choice to make"}
+# Most requests leave small details to the Builder, so here doubt doesn't count.
+CLEAR_YES = 0.7
 
 
 # Anyone can open an issue on a public repo, and the Builder runs code because of it.
@@ -50,8 +59,8 @@ def starts_by_itself(issue: dict) -> bool:
 
 
 def ask(issue: dict, key: str) -> dict[str, float]:
-    """How likely each risk is, from 0 to 1. Raises when there is no complete answer."""
-    return jev.ask({"request": {"title": issue["title"], "body": issue["body"] or ""}}, RISKS, key)
+    """How likely each yes is, from 0 to 1. Raises when there is no complete answer."""
+    return jev.ask({"request": {"title": issue["title"], "body": issue["body"] or ""}}, RISKS | OPEN, key)
 
 
 def main() -> int:
@@ -83,10 +92,11 @@ def main() -> int:
             print(f"issue {number} was not sorted: {error!r}")
             failed = True
             continue
-        risks = [name for name, likely in answers.items() if not likely < CLEAR_NO]
+        risks = [name for name in RISKS if not answers[name] < CLEAR_NO]
+        missing = [text for name, text in MISSING.items() if answers[name] >= CLEAR_YES]
         reasons = ", ".join(risks).replace("_", " ")
         hold = bool(risks) if lib.auto_merge(config) else not WAIT.isdisjoint(risks)
-        start = not hold and starts_by_itself(issue)
+        start = not hold and not missing and starts_by_itself(issue)
         label = f"risk:{'high' if hold else 'medium' if risks else 'low'},state:{'ready' if start else 'needs-approval'}"
         edited = lib.run(["gh", "issue", "edit", number, "--add-label", label, "--remove-label", "state:triage"])
         if edited.returncode != 0:
@@ -94,12 +104,18 @@ def main() -> int:
             print(f"issue {number} could not be labelled: {edited.stderr}")
             failed = True
             continue
-        if risks and starts_by_itself(issue):
-            lib.run(["gh", "issue", "comment", number, "--body",
-                     f"Started by itself. Look closely at this before merging: {reasons}." if start else
-                     f"Not started by itself, because it may involve: {reasons}. Please read it. To approve it, add the `state:ready` label."])
+        if (risks or missing) and starts_by_itself(issue):
+            if start:
+                comment = f"Started by itself. Look closely at this before merging: {reasons}."
+            else:
+                why = missing + ([f"it may involve: {reasons}"] if risks else [])
+                # The Builder reads the issue's text, not replies to this comment.
+                add = " Write what is missing into the issue text." if missing else ""
+                comment = (f"Not started by itself, because {', and '.join(why)}. Please read it.{add} "
+                           "To approve it, add the `state:ready` label.")
+            lib.run(["gh", "issue", "comment", number, "--body", comment])
         lib.log_event("triage_complete", number, {"model": jev.MODEL, "label": label, "answers": answers})
-        print(f"issue {number}: {label} {reasons}")
+        print(f"issue {number}: {label} {', '.join(filter(None, [reasons, *missing]))}")
     return 1 if failed else 0
 
 

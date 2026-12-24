@@ -129,6 +129,13 @@ risk label from the Triager (see below). With the Triager on, a new issue needs 
   to prepare it (database, password, hosting), or it is about the factory's own
   rules. With `AUTO_MERGE=true` everything that isn't low waits.
 
+The Triager also holds an issue, whatever its risk, that leaves something open for you to
+decide: it doesn't say what the result should be, or it names several options without
+choosing one. It gets `state:needs-approval`, and the comment says which (and the risk, if
+it may involve one). Only a clear yes holds it, so small details are left to the Builder.
+Write your answer into the issue text, then add `state:ready`; it isn't held again.
+Strangers' issues and the Scanner's findings wait anyway, and get no comment.
+
 Put `state:needs-approval` on a new issue yourself to hold it, whatever its risk. If it is
 already queued, take `state:ready` off as well.
 
@@ -146,8 +153,8 @@ already queued, take `state:ready` off as well.
 - `scripts/triage.py` — picks up new issues without a `state:` label, if their
   author works on the repo (strangers' issues are ignored, so it is safe on a
   public one). It asks Jev (TypeSafe) a few yes/no questions about each, such as
-  "does it need a database change?". Anything
-  but a clear no counts as a yes. The issue's title and text
+  "does it need a database change?". For a risk,
+  anything but a clear no counts as a yes; for something left open, only a clear yes does. The issue's title and text
   are sent to TypeSafe. It is a hint, not a safety check: it reads only the
   issue, not the code. The gate still blocks forbidden paths.
 - `scripts/jev.py` — the questions to Jev. Before the review, `verify.py` asks it
