@@ -389,6 +389,39 @@ class FailedCheckoutTest(unittest.TestCase):
         self._assert_no_agent_starts(1, "cannot switch")
         self.assertEqual(_git(self.repo_dir, "rev-parse", "auto/issue-1").stdout, earlier)
 
+    def _only_on_origin(self) -> str:
+        """Earlier work as a fresh clone has it: no local branch."""
+        _git(self.repo_dir, "checkout", "-q", "-b", "auto/issue-1")
+        _git(self.repo_dir, "commit", "-q", "--allow-empty", "-m", "earlier work")
+        _git(self.repo_dir, "update-ref", "refs/remotes/origin/auto/issue-1", "HEAD")
+        earlier = _git(self.repo_dir, "rev-parse", "HEAD").stdout
+        _git(self.repo_dir, "checkout", "-q", "main")
+        _git(self.repo_dir, "branch", "-q", "-D", "auto/issue-1")
+        return earlier
+
+    def test_retry_continues_from_a_branch_that_is_only_on_origin(self):
+        earlier = self._only_on_origin()
+        started_on = []
+
+        def _agent(*args, **kwargs):
+            started_on.append(_git(self.repo_dir, "rev-parse", "HEAD").stdout)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with mock.patch.object(lib, "run", side_effect=self._fake_run), \
+             mock.patch.object(lib, "load_config", return_value=CONFIG), \
+             mock.patch.object(lib, "sync_main", return_value=""), \
+             mock.patch.object(lib, "log_event"), \
+             mock.patch.object(lib, "get_retry_count", return_value=1), \
+             mock.patch.object(lib, "run_claude", side_effect=_agent), \
+             mock.patch.object(sys, "argv", ["build.py", "1"]):
+            build.main()
+        self.assertEqual(started_on, [earlier])
+
+    def test_retry_with_a_branch_only_on_origin_that_cannot_be_checked_out(self):
+        self._only_on_origin()
+        (self.repo_dir / ".git" / "index.lock").touch()
+        self._assert_no_agent_starts(1, "index.lock")
+
 
 class DiffLimitTest(unittest.TestCase):
     setUp = BuildLeavesMainCheckedOutTest.setUp

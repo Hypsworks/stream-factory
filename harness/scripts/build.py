@@ -124,10 +124,19 @@ def main() -> int:
     session = ""
     # Retries continue on the existing branch so commits accumulate across
     # attempts (needed for gate.py's oscillation check). It is only made from
-    # main if it doesn't exist: a failed switch must not reset earlier work.
-    resume = (retry > 0 or bool(prior_feedback)) and lib.run(
-        ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"]).returncode == 0
-    checkout = lib.run(["git", "checkout", branch] if resume else ["git", "checkout", "-B", branch, "main"])
+    # main if it is neither here nor on origin: a failed switch, or a fresh
+    # clone, must not reset earlier work.
+    def _exists(ref: str) -> bool:
+        return lib.run(["git", "rev-parse", "--verify", "--quiet", ref]).returncode == 0
+
+    switch = ["git", "checkout", "-B", branch, "main"]
+    resume = False
+    if retry > 0 or prior_feedback:
+        if _exists(f"refs/heads/{branch}"):
+            switch, resume = ["git", "checkout", branch], True
+        elif _exists(f"refs/remotes/origin/{branch}"):
+            switch, resume = ["git", "checkout", "-b", branch, f"origin/{branch}"], True
+    checkout = lib.run(switch)
     if checkout.returncode != 0:
         # An agent started now would work on whatever is checked out, which can be main.
         detail = (checkout.stderr or checkout.stdout or "").strip()
