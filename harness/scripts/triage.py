@@ -2,8 +2,8 @@
 """Sorts new issues by risk with Jev, a model that only answers typed questions.
 The code below decides what the answers mean. An issue filed by someone who works
 on the repo starts by itself, unless a person has to prepare something first or
-nobody looks at the result before it is merged. Anything else waits for a person
-to add state:ready. Usage: triage.py"""
+nobody looks at the result before it is merged. Anything else gets state:needs-approval
+and waits for a person to add state:ready. Usage: triage.py"""
 from __future__ import annotations
 
 import json
@@ -87,9 +87,8 @@ def main() -> int:
         reasons = ", ".join(risks).replace("_", " ")
         hold = bool(risks) if lib.auto_merge(config) else not WAIT.isdisjoint(risks)
         start = not hold and starts_by_itself(issue)
-        label = f"risk:{'high' if hold else 'medium' if risks else 'low'},state:{'ready' if start else 'triage'}"
-        edited = lib.run(["gh", "issue", "edit", number, "--add-label", label,
-                          *(["--remove-label", "state:triage"] if start else [])])
+        label = f"risk:{'high' if hold else 'medium' if risks else 'low'},state:{'ready' if start else 'needs-approval'}"
+        edited = lib.run(["gh", "issue", "edit", number, "--add-label", label, "--remove-label", "state:triage"])
         if edited.returncode != 0:
             lib.log_event("triage_infra_failure", number, {"detail": (edited.stderr or "")[-2000:]})
             print(f"issue {number} could not be labelled: {edited.stderr}")
@@ -98,7 +97,7 @@ def main() -> int:
         if risks and starts_by_itself(issue):
             lib.run(["gh", "issue", "comment", number, "--body",
                      f"Started by itself. Look closely at this before merging: {reasons}." if start else
-                     f"Not started by itself, because it may involve: {reasons}. To start it anyway, add the `state:ready` label."])
+                     f"Not started by itself, because it may involve: {reasons}. Please read it. To approve it, add the `state:ready` label."])
         lib.log_event("triage_complete", number, {"model": jev.MODEL, "label": label, "answers": answers})
         print(f"issue {number}: {label} {reasons}")
     return 1 if failed else 0

@@ -28,7 +28,7 @@ def answers(**likely):
 
 LOW = ["--add-label", "risk:low,state:ready", "--remove-label", "state:triage"]
 MEDIUM = ["--add-label", "risk:medium,state:ready", "--remove-label", "state:triage"]
-HIGH = ["--add-label", "risk:high,state:triage"]
+HIGH = ["--add-label", "risk:high,state:needs-approval", "--remove-label", "state:triage"]
 
 
 class TriageTest(unittest.TestCase):
@@ -66,9 +66,9 @@ class TriageTest(unittest.TestCase):
 
     def test_only_people_who_work_on_the_repo_can_start_work(self):
         ignored = [issue(1, author="NONE"), issue(2, author="CONTRIBUTOR"), issue(3, pull_request={}), issue(4, "state:ready"),
-                   issue(5, "state:needs-human"), issue(6, "risk:low")]
+                   issue(5, "state:needs-human"), issue(6, "risk:low"), issue(7, "state:needs-approval")]
         self.assertEqual(self.triage(ignored), (0, [], [], []))
-        held = ["--add-label", "risk:low,state:triage"]
+        held = ["--add-label", "risk:low,state:needs-approval", "--remove-label", "state:triage"]
         for waiting in (issue(1, "state:triage", author="NONE"), issue(1, "state:triage", "type:auto-detected")):
             self.assertEqual(self.triage([waiting], answers())[1], [["1", *held]])
         self.assertEqual(self.triage([issue(1, "enhancement", body=None)], answers())[1], [["1", *LOW]])
