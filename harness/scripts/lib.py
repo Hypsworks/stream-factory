@@ -186,6 +186,8 @@ def run_claude(prompt: str, tools: str, stage: str, issue: str = "-", resume: st
     if is_halted():
         return subprocess.CompletedProcess(["claude"], 1, "", "stopped by halt.lock")
     cmd = ["claude", "-p", prompt, "--allowedTools", tools, "--output-format", "json", *ISOLATION_FLAGS]
+    if not tools:  # --allowedTools only skips asking, and reading its own folder never asks
+        cmd += ["--tools", ""]
     model = load_config(CONFIG_FILE).get("CLAUDE_MODEL") if CONFIG_FILE.exists() else ""
     if model:
         cmd += ["--model", model]

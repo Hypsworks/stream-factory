@@ -436,10 +436,10 @@ class RunClaudeTest(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def call(self, *results, **kwargs):
+    def call(self, *results, tools="Read", **kwargs):
         replies = [subprocess.CompletedProcess(["claude"], code, out, err) for code, out, err in results]
         with mock.patch.object(lib, "run", side_effect=replies) as run:
-            result = lib.run_claude("prompt", "Read", **kwargs)
+            result = lib.run_claude("prompt", tools, **kwargs)
         return result, [c.args[0] for c in run.call_args_list]
 
     def reply(self, text, session="s1"):
@@ -466,6 +466,14 @@ class RunClaudeTest(unittest.TestCase):
         for resume in ("", "old"):
             _, cmds = self.call((0, self.reply("ok"), ""), stage="build", resume=resume)
             self.assertIn("--setting-sources project --strict-mcp-config", " ".join(cmds[0]))
+
+    def test_no_tools_means_none_at_all(self):
+        _, cmds = self.call((0, self.reply("ok"), ""), tools="", stage="lesson")
+        self.assertEqual(cmds[0][cmds[0].index("--tools") + 1], "")
+
+    def test_calls_that_name_tools_are_not_limited_further(self):
+        _, cmds = self.call((0, self.reply("ok"), ""), stage="build")
+        self.assertNotIn("--tools", cmds[0])
 
     def test_uses_the_model_from_the_settings(self):
         _, cmds = self.call((0, self.reply("ok"), ""), stage="build")
