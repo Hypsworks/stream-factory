@@ -13,6 +13,7 @@ content while the pre-fix run executes.
 """
 from __future__ import annotations
 
+import http.client
 import os
 import shutil
 import subprocess
@@ -454,7 +455,7 @@ class _MainPipelineTestBase(unittest.TestCase):
     def _run_main(self):
         with mock.patch.object(lib, "run", side_effect=self._fake_run), \
              mock.patch.object(lib, "load_config", return_value={"MAX_RETRIES": "3", "AUTO_MERGE": self.auto_merge}), \
-             mock.patch.object(lib, "log_event"), \
+             mock.patch.object(lib, "log_event") as self.log, \
              mock.patch.object(lib, "bump_counter"), \
              mock.patch.object(gate, "check_gate", return_value=(True, "")), \
              mock.patch.object(verify, "detect_test_cmd", return_value=["fake-tests"]), \
@@ -700,6 +701,66 @@ class ReportTest(_MainPipelineTestBase):
         self.assertIn("Jev did not answer", said)
         with mock.patch.object(jev, "unmet", return_value={}):
             self.assertIn("Jev found every requirement met", self.finish("false")[1])
+
+    def jev_says(self, met, tests, auto_merge):
+        """Finishes with these answers from Jev: (exit code, comments, prompt, review log, extra requests)."""
+        def answer(state, questions, key):
+            if "requirement" not in state:
+                return {str(i): score for i, score in enumerate(met.values())}
+            self.assertEqual((list(state), list(questions.values())), (["requirement"], [jev.TESTS_QUESTION]))
+            score = tests[state["requirement"]]
+            if isinstance(score, Exception):
+                raise score
+            return {"tests": score}
+
+        with mock.patch.object(jev, "requirements", return_value=list(met)), \
+             mock.patch.object(jev, "ask", side_effect=answer) as asked, \
+             mock.patch.object(lib, "run_claude", return_value=SimpleNamespace(returncode=0, stdout=self.verdict_text, stderr="")) as claude:
+            code, said = self.finish(auto_merge)
+        review = next(c.args[2] for c in self.log.call_args_list if c.args[0] == "jev_review")
+        return code, said, claude.call_args.args[0], review, asked.call_count - 1
+
+    def test_a_doubt_about_tests_is_no_doubt(self):
+        for score in (0.5, 0.9):
+            code, said, prompt, review, extra = self.jev_says({"It works.\nTests cover it": 0.1}, {"It works.\nTests cover it": score}, "true")
+            self.assertEqual((code, extra), (0, 1))
+            self.assertIn("in both directions:\nnone\n", prompt)
+            self.assertIn("\n- Jev can't judge these, as it doesn't see the tests: It works. Tests cover it\n", said)
+            self.assertNotIn("Jev doubts", said)
+            self.assertNotIn("Jev found every requirement met", said)
+            self.assertEqual(review["doubts"], {})
+            self.assertEqual(review["about_tests"], {"It works.\nTests cover it": {"met": 0.1, "tests": score}})
+
+    def test_a_real_doubt_beside_one_about_tests_still_counts(self):
+        code, said, prompt, review, extra = self.jev_says(
+            {"It is blue": 0.2, "A test checks it": 0.1, "It is round": 0.9}, {"It is blue": 0.49, "A test checks it": 0.8}, "true")
+        self.assertEqual((code, extra), (1, 2))
+        self.assertIsNone(self._gh_call("gh", "pr", "merge"))
+        self.assertIn("in both directions:\n- It is blue\n", prompt)
+        self.assertNotIn("- A test checks it", prompt)
+        self.assertIn("It is blue", said)
+        self.assertNotIn("A test checks it", said)
+        said = self._gh_call("gh", "pr", "edit")[-1]
+        self.assertIn("the reviewer does not:** It is blue", said)
+        self.assertNotIn("the reviewer does not:** A test checks it", said)
+        self.assertIn("see the tests: A test checks it\n", said)
+        self.assertEqual((review["doubts"], list(review["about_tests"])), ({"It is blue": 0.2}, ["A test checks it"]))
+
+    def test_nothing_more_is_asked_without_doubts(self):
+        code, said, _, review, extra = self.jev_says({"It is blue": 0.9}, {}, "false")
+        self.assertEqual((code, extra, review["about_tests"]), (0, 0, {}))
+        self.assertIn("Jev found every requirement met", said)
+        self.assertNotIn("see the tests", said)
+
+    def test_a_doubt_stays_when_the_extra_question_fails(self):
+        for error in (OSError("offline"), http.client.IncompleteRead(b""), KeyError("tests")):
+            with self.subTest(error=error):
+                code, said, prompt, review, _ = self.jev_says({"It is blue": 0.1}, {"It is blue": error}, "false")
+                self.assertEqual(code, 0)
+                self.assertIn("in both directions:\n- It is blue\n", prompt)
+                self.assertIn("the reviewer does not:** It is blue", said)
+                self.assertNotIn("see the tests", said)
+                self.assertEqual((review["doubts"], review["about_tests"]), ({"It is blue": 0.1}, {}))
 
     def test_a_crash_is_explained(self):
         self.claude_returncode = 1
