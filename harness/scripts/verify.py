@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -70,6 +71,21 @@ def run_repo_check(changed: list[str]) -> tuple[int, str, dict[str, bytes]]:
                      env={**os.environ, "SCREENSHOTS": str(folder)})
     pictures = {f.name: f.read_bytes() for f in sorted(folder.glob("*.png"))}
     return result.returncode, result.stdout + result.stderr, pictures
+
+
+def run_prove() -> str | None:
+    """Run the target repo's own "prove" script, which breaks the project on purpose
+    to show that its check notices. None without one, "" when it passes, else the
+    last lines of its output."""
+    if "prove" not in npm_scripts():
+        return None
+    # One stream, so the last lines really are the last ones printed.
+    result = lib.run(["npm", "run", "--silent", "prove"], until_halted=True,
+                     capture_output=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if result.returncode == 0:
+        return ""
+    output = ((result.stdout or "") + (result.stderr or "")).strip()
+    return "\n".join(output.splitlines()[-20:])[-1500:] or "(it printed nothing)"
 
 
 def publish_pictures(pr: str, issue, sha: str, pictures: dict[str, bytes]) -> None:
@@ -138,7 +154,7 @@ def outside_checks(pr: str) -> tuple[list[str], list[str]]:
     return failed, running
 
 
-def report(issue, base: str, branch: str, checked: bool, doubts: dict[str, float] | None, failed: list[str], running: list[str]) -> str:
+def report(issue, base: str, branch: str, checked: bool, doubts: dict[str, float] | None, proved: str | None, failed: list[str], running: list[str]) -> str:
     """What was done and why (the Builder's words), what was checked, and what it took (from the log)."""
     events = lib.issue_events(issue)
     calls = [e for e in events if e.get("event") == "claude_call"]
@@ -149,6 +165,12 @@ def report(issue, base: str, branch: str, checked: bool, doubts: dict[str, float
     if checked:
         lines.append("- The project's own check (`npm run check`) passes.")
     lines.append("- A second agent, which only sees the result, approved it.")
+    if proved == "":
+        lines.append("- Breaking the project on purpose is still noticed (`npm run prove`).")
+    elif proved:
+        fence = "`" * 8
+        lines += ["- ⚠️ **`npm run prove` failed**, so the project's check may no longer notice when something breaks. "
+                  "Its last lines:", "", fence, proved, fence, ""]
     if doubts is None:
         lines.append("- Jev did not answer, so its check was skipped.")
     elif not doubts:
@@ -269,7 +291,7 @@ def main() -> int:
         os.symlink(Path("node_modules").resolve(), Path(workdir) / "node_modules", target_is_directory=True)
     os.chdir(workdir)
     tests_passed, test_output, verdict, issue_text, checked = False, "", None, "", False
-    check_code, check_output, pictures, doubts = 0, "", {}, None
+    check_code, check_output, pictures, doubts, proved = 0, "", {}, None, None
     try:
         gate_passed, gate_reason = gate.check_gate(issue, branch, base, config)
         if gate_passed:
@@ -303,6 +325,11 @@ def main() -> int:
                 render(template, values), "Bash(git diff:*),Bash(git log:*),Bash(git show:*),Read,Grep,Glob",
                 "verify", issue,
             )
+            # Last, because it breaks the files in this copy.
+            if verdict.returncode == 0 and approved(verdict.stdout):
+                proved = run_prove()
+                if proved:
+                    lib.log_event("prove_failed", issue, {"detail": proved})
     finally:
         os.chdir(old_cwd)
         removed = lib.run(["git", "worktree", "remove", workdir, "--force"])
@@ -352,7 +379,7 @@ def main() -> int:
         lib.run(["gh", "pr", "comment", pr, "--body", "Auto-verified by the Verifier agent."])
     publish_pictures(pr, issue, tested_sha, pictures)
     failed, running = outside_checks(pr)
-    done = report(issue, base, branch, checked, doubts, failed, running)
+    done = report(issue, base, branch, checked, doubts, proved, failed, running)
     lib.run(["gh", "pr", "edit", pr, "--body", f"Closes #{issue}.\n\n{done}"])
     link = pr if pr.startswith("http") else f"#{pr}"
 
@@ -373,6 +400,8 @@ def main() -> int:
         return stop(issue, "a check outside the factory did not pass, so it was not merged", "\n".join(failed + running))
     if doubts:
         return stop(issue, "Jev and the reviewer disagree on whether it does what was asked, so it was not merged", "\n".join(doubts))
+    if proved:
+        return stop(issue, "`npm run prove` failed, so it was not merged", proved)
     merged = lib.run(["gh", "pr", "merge", branch, "--squash", "--delete-branch", "--match-head-commit", tested_sha])
     if merged.returncode != 0:
         return stop(issue, "gh pr merge failed", (merged.stderr or merged.stdout or "").strip())

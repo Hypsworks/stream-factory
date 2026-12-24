@@ -766,6 +766,95 @@ class RepoCheckTest(_MainPipelineTestBase):
         self.assertEqual(self._run_main(), 0)
 
 
+class ProveTest(_MainPipelineTestBase):
+    """A repo's own "prove" script shows that its check still notices breakage."""
+
+    verdict_text = "VERDICT: APPROVE\n"
+    existing_pr_num = "5"
+    retry_label = ""
+    scripts = '{"scripts": {"prove": "x"}}'
+    prove_returncode = 0
+
+    def setUp(self):
+        super().setUp()
+        _git(self.repo_dir, "checkout", "-q", self.branch)
+        (self.repo_dir / "package.json").write_text(self.scripts, encoding="utf-8")
+        _git(self.repo_dir, "add", ".")
+        _git(self.repo_dir, "commit", "-q", "-m", "scripts")
+        _git(self.repo_dir, "checkout", "-q", "main")
+        self.steps = []
+
+    def _fake_run(self, cmd, **kwargs):
+        if cmd[0] == "claude":
+            self.steps.append("review")
+        if cmd == ["npm", "run", "--silent", "prove"]:
+            self.steps.append("prove")
+            # In the fresh copy, and killable by the stop button.
+            self.assertNotEqual(Path.cwd(), self.repo_dir.resolve())
+            self.assertEqual(Path("file.txt").read_text(encoding="utf-8"), "fixed\n")
+            self.assertTrue(kwargs["until_halted"])
+            output = "".join(f"line {n}\n" for n in range(100))
+            return SimpleNamespace(returncode=self.prove_returncode, stdout=output, stderr=None)
+        return super()._fake_run(cmd, **kwargs)
+
+    def finish(self, auto_merge):
+        self.auto_merge, self.gh_calls, self.steps = auto_merge, [], []
+        code = self._run_main()
+        return code, "\n".join(c[-1] for c in self.gh_calls if c[:3] == ["gh", "issue", "comment"])
+
+    def test_passing_runs_after_the_review_and_merges(self):
+        code, said = self.finish("true")
+        self.assertEqual((code, self.steps), (0, ["review", "prove"]))
+        self.assertIn("(`npm run prove`)", said)
+        self.assertNotIn("**`npm run prove` failed**", said)
+        self.assertIsNotNone(self._gh_call("gh", "pr", "merge"))
+
+    def test_failure_warns_without_sending_the_work_back(self):
+        self.prove_returncode = 1
+        code, said = self.finish("false")
+        self.assertEqual(code, 0)
+        self.assertIn("**`npm run prove` failed**", said)
+        self.assertIn("line 99", said)
+        self.assertNotIn("line 79\n", said)
+        self.assertIsNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", "state:ready"))
+        self.assertIsNotNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", "state:awaiting-merge"))
+
+    def test_failure_is_never_merged_by_itself(self):
+        self.prove_returncode = 1
+        code, said = self.finish("true")
+        self.assertEqual(code, 1)
+        self.assertIn("line 99", said)
+        self.assertIsNone(self._gh_call("gh", "pr", "merge"))
+        self.assertIsNotNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", "state:needs-human"))
+        self.assertIn("**`npm run prove` failed**", self._gh_call("gh", "pr", "edit")[-1])
+
+    def test_rejected_work_is_not_proved(self):
+        self.verdict_text = "VERDICT: REJECT\nREASON: no\n"
+        self.finish("true")
+        self.assertEqual(self.steps, ["review"])
+
+    def test_stop_while_it_runs_leaves_everything_as_it_was(self):
+        self.prove_returncode = 1
+        with mock.patch.object(lib, "is_halted", side_effect=lambda: "prove" in self.steps):
+            self.assertEqual(self.finish("true"), (1, ""))
+        self.assertEqual(self.steps, ["review", "prove"])
+        self.assertIsNone(self._gh_call("gh", "pr", "merge"))
+        self.assertIsNone(self._gh_call("gh", "issue", "edit"))
+
+
+class NoProveScriptTest(_MainPipelineTestBase):
+    verdict_text = "VERDICT: APPROVE\n"
+    existing_pr_num = "5"
+    retry_label = ""
+
+    def test_nothing_changes_without_the_script(self):
+        with mock.patch.object(verify, "npm_scripts", return_value={}):
+            self.assertEqual(self._run_main(), 0)
+        said = self._gh_call("gh", "issue", "comment")[-1]
+        self.assertNotIn("npm run prove", said)
+        self.assertIsNotNone(self._gh_call("gh", "pr", "merge"))
+
+
 class MainRejectRetryTest(_MainPipelineTestBase):
     """VERDICT: REJECT below MAX_RETRIES must bump the retry:N label and
     route back to state:ready, not state:needs-human (verify.py:172-185)."""
