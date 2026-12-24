@@ -62,6 +62,20 @@ what to know, what was checked, the files, and the model and cost. It also warns
 when a check outside the factory fails, such as a Cloudflare test build; such work
 is never merged by itself. Stopped work says what went wrong and how to try again.
 
+## What the factory could learn
+When a job did not go right the first time (the reviewer, a person or a safety
+check sent it back, or it stopped), the factory asks Claude once, when the job
+ends: what in the factory's instructions, settings or code would have prevented
+this? The answer is a comment on that job's issue, with the label
+`factory:lesson`, and links earlier lessons about the same thing. "Nothing" is
+commented without the label. You decide whether it becomes an issue for the
+factory; it is never sent there by itself, since that repo is public and yours
+may not be.
+
+It is one call per job, counted in the daily limit, and none for a job that went
+right. A failure is only logged and not retried. No question is asked while the
+daily limit, a usage limit or `halt.lock` is in the way.
+
 ## Work in order
 Put a line like `After: #7, #12` in an issue and it waits until those are closed.
 The rest of the queue carries on, oldest first.

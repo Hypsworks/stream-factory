@@ -186,6 +186,8 @@ def run_claude(prompt: str, tools: str, stage: str, issue: str = "-", resume: st
     if is_halted():
         return subprocess.CompletedProcess(["claude"], 1, "", "stopped by halt.lock")
     cmd = ["claude", "-p", prompt, "--allowedTools", tools, "--output-format", "json", *ISOLATION_FLAGS]
+    if not tools:  # --allowedTools only skips asking, and reading its own folder never asks
+        cmd += ["--tools", ""]
     model = load_config(CONFIG_FILE).get("CLAUDE_MODEL") if CONFIG_FILE.exists() else ""
     if model:
         cmd += ["--model", model]
@@ -375,6 +377,8 @@ def set_retry_count(issue, n: int) -> None:
 READY_NOTE = "Ready for you to merge"
 STOP_NOTE = "**Stopped: this needs a person.**"
 FIRST = "queue:first"  # label: before the older ones in its repo
+# How lessons.py starts its comment. build.py must not take it for a person's words.
+LESSON_HEADING = "### What the factory could learn"
 _STATES = ["triage", "needs-approval", "ready", "in-progress", "in-review", "awaiting-merge", "needs-human"]
 
 
