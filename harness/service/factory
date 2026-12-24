@@ -12,7 +12,11 @@ turn_on() {
 use_service_files() {  # "install" makes new files, so this running script isn't changed under bash's feet
   install -m 755 "$HOME_DIR/harness/service/factory" /usr/local/bin/factory &&
   install -m 644 "$HOME_DIR/harness/service/stream-factory.service" /etc/systemd/system/stream-factory.service &&
-  systemctl daemon-reload
+  systemctl daemon-reload || return 1
+  # The page only shows things: trouble with it is no reason to put the old version back.
+  { install -m 644 "$HOME_DIR/harness/service/stream-factory-page.service" /etc/systemd/system/stream-factory-page.service &&
+    systemctl daemon-reload && systemctl enable -q stream-factory-page && systemctl restart stream-factory-page; } ||
+    echo "The page could not be started. The factory itself is fine."
 }
 
 update() {

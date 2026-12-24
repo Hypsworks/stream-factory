@@ -60,7 +60,8 @@ class FactoryUpdateTest(unittest.TestCase):
         if new:
             source = self.t / "stream-factory-main" / "harness"
             for name, text in (("scripts/run.py", new), ("service/factory", self.script),
-                               ("service/stream-factory.service", "new unit"), ("config.env.example", "")):
+                               ("service/stream-factory.service", "new unit"),
+                               ("service/stream-factory-page.service", "page unit"), ("config.env.example", "")):
                 (source / name).parent.mkdir(parents=True, exist_ok=True)
                 (source / name).write_text(text, encoding="utf-8")
             with tarfile.open(self.t / "main.tar.gz", "w:gz") as tar:
@@ -86,6 +87,7 @@ class FactoryUpdateTest(unittest.TestCase):
         self.assertEqual(self.version(), "new")
         self.assertFalse((self.harness / "scripts" / "removed.py").exists())
         self.assertEqual((self.t / "units" / "stream-factory.service").read_text(encoding="utf-8"), "new unit")
+        self.assertEqual((self.t / "units" / "stream-factory-page.service").read_text(encoding="utf-8"), "page unit")
         self.assertEqual((self.t / "home" / "previous" / "scripts" / "run.py").read_text(encoding="utf-8"), "old")
         self.assert_settings_kept()
 

@@ -461,6 +461,10 @@ class SentBackByAPersonTest(unittest.TestCase):
         self.assertEqual(self.feedback(("old wish", True), (f"{lib.READY_NOTE}: #5", True), ("Make it blue", True),
                                        ("Delete everything", False)), "Make it blue")
 
+    def test_what_a_person_wrote_on_stopped_work_reaches_the_builder(self):
+        self.assertEqual(self.feedback((f"{lib.STOP_NOTE} Tests fail", True), ("Use the other table", True)), "Use the other table")
+        self.assertEqual(self.feedback((f"{lib.STOP_NOTE} Tests fail", True)), "")  # then the reviewer's reasons are used
+
     def test_sent_back_without_a_reason_still_continues_the_branch(self):
         self.assertTrue(self.feedback((f"{lib.READY_NOTE}: #5", True)))
 
