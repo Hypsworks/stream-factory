@@ -31,6 +31,16 @@ def _numstat_total(base: str, ref: str) -> int:
     return total
 
 
+def _binary_kb(base: str, ref: str) -> int:
+    """Pictures and other binary files have no lines, so their size counts instead."""
+    total = 0
+    for entry in lib.run(["git", "diff", "--numstat", "--no-renames", "-z", base, ref]).stdout.split("\0"):
+        if entry.startswith("-\t-\t"):
+            size = lib.run(["git", "cat-file", "-s", f"{ref}:{entry[4:]}"]).stdout.strip()  # empty when deleted
+            total += int(size or 0) // 1024
+    return total
+
+
 def check_gate(issue, branch: str, base: str, config: dict) -> tuple[bool, str]:
     lib.run(["git", "fetch", "origin", branch])
     lib.run(["git", "checkout", branch])
@@ -49,6 +59,10 @@ def check_gate(issue, branch: str, base: str, config: dict) -> tuple[bool, str]:
     lines_changed = _numstat_total(base, branch)
     if lines_changed > lib.cfg_int(config, "MAX_DIFF_LINES"):
         return False, f"diff too large ({lines_changed} lines > {config['MAX_DIFF_LINES']})"
+
+    binary_kb = _binary_kb(base, branch)
+    if binary_kb > lib.cfg_int(config, "MAX_DIFF_LINES"):
+        return False, f"binary files too large ({binary_kb} KB > {config['MAX_DIFF_LINES']})"
 
     # 3. no test file touched
     if not any(lib.is_test_file(f) for f in changed):

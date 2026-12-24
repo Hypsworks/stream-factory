@@ -93,6 +93,12 @@ class CheckRejectRateTest(RejectRateTestBase):
         self.assertTrue(ok, reason)
 
 
+    def test_zero_turns_it_off(self):
+        for entries in ([], [{"event": "verify_reject_final", "issue": "1"}] * 20):
+            _write_log(self.log_file, entries)
+            self.assertEqual(overseer.check_reject_rate({**self.CONFIG, "REJECT_RATE_WINDOW": "0"}), (True, ""))
+
+
 class AlwaysOnTest(RejectRateTestBase):
     def test_a_quiet_round_leaves_the_log_alone(self):
         _write_log(self.log_file, [])
@@ -104,11 +110,8 @@ class AlwaysOnTest(RejectRateTestBase):
 
 
 class CheckHumanReopenTest(RejectRateTestBase):
-    def _fake_run(self, states: dict[str, str]):
-        def fake(cmd, **kwargs):
-            issue = cmd[3]
-            return SimpleNamespace(returncode=0, stdout=states.get(issue, "CLOSED") + "\n", stderr="")
-        return fake
+    def _fake_run(self, *open_issues: str):
+        return lambda cmd, **kwargs: SimpleNamespace(returncode=0, stdout="\n".join(open_issues), stderr="")
 
     def test_no_auto_closed_issues_passes_without_gh_calls(self):
         _write_log(self.log_file, [{"event": "gate_pass", "issue": "1"}])
@@ -122,15 +125,16 @@ class CheckHumanReopenTest(RejectRateTestBase):
     def test_still_closed_issue_passes(self):
         _write_log(self.log_file, [{"event": "verify_approve", "issue": "5"}])
 
-        with mock.patch.object(lib, "run", side_effect=self._fake_run({"5": "CLOSED"})):
+        with mock.patch.object(lib, "run", side_effect=self._fake_run("55", "6")):
             ok, reason = overseer.check_human_reopen()
 
         self.assertTrue(ok, reason)
 
     def test_reopened_issue_halts(self):
-        _write_log(self.log_file, [{"event": "verify_approve", "issue": "5"}])
+        # Also long after it was closed.
+        _write_log(self.log_file, [{"event": "verify_approve", "issue": "5"}] + [{"event": "gate_pass", "issue": "1"}] * 600)
 
-        with mock.patch.object(lib, "run", side_effect=self._fake_run({"5": "OPEN"})):
+        with mock.patch.object(lib, "run", side_effect=self._fake_run("6", "5")):
             ok, reason = overseer.check_human_reopen()
 
         self.assertFalse(ok)

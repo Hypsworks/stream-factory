@@ -124,6 +124,18 @@ class DiffSizeTest(GateCheckTestBase):
         self.assertTrue(passed, reason)
 
 
+    def test_large_binary_files_are_refused_and_small_or_deleted_ones_are_not(self):
+        (self.repo_dir / "test_thing.py").write_text("import unittest\nX = 1\n", encoding="utf-8")
+        for size, allowed in ((3, True), (9, False), (0, True)):  # 0: deleted again
+            picture = self.repo_dir / "a picture.png"
+            picture.write_bytes(b"\0" * size * 1024) if size else picture.unlink()
+            _git(self.repo_dir, "add", ".")
+            _git(self.repo_dir, "commit", "-q", "--amend", "-m", "picture")
+            passed, reason = self._check_gate(config={**self.CONFIG, "MAX_DIFF_LINES": "5"})
+            self.assertEqual(passed, allowed, reason)
+            self.assertEqual("binary files too large" in reason, not allowed)
+
+
 class NoTestFileChangedTest(GateCheckTestBase):
     def test_rejects_when_no_test_file_touched(self):
         (self.repo_dir / "src.py").write_text("X = 1\n", encoding="utf-8")
