@@ -88,7 +88,7 @@ def get_sent_back_feedback(issue) -> str:
     except json.JSONDecodeError:
         return ""
     # Same rule as above: only this account, because anyone can comment on a public repo.
-    ours = [c["body"] for c in comments if c.get("viewerDidAuthor")]
+    ours = [c["body"] for c in comments if c.get("viewerDidAuthor") and not c["body"].startswith(lib.LESSON_HEADING)]
     ready = [i for i, body in enumerate(ours) if body.startswith(lib.READY_NOTE)]
     if not ready:
         return ""

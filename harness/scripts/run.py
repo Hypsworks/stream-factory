@@ -27,6 +27,7 @@ try:
 except ImportError:
     fcntl = None  # Windows
 
+import lessons
 import lib
 
 SCRIPTS_DIR = Path(__file__).parent
@@ -170,13 +171,17 @@ def one_round(config: dict, only: str = "") -> int:
     code = 0
     if only or due("build", lib.cfg_int(config, "BUILD_INTERVAL_SECONDS")):
         tidy_merged()
-        if not resume_review(next_issue("in-review", only)):
+        worked = next_issue("in-review", only)
+        if not resume_review(worked):
+            worked = next_issue("ready", only)
             # Captured (not streamed) like the old run.sh, which relied on
             # command substitution to grab build.sh's final printed line.
             code = run_build_stage(
-                next_issue("ready", only),
+                worked,
                 lambda issue: lib.run([sys.executable, str(SCRIPTS_DIR / "build.py"), issue]),
             )
+        if worked and code != lib.CANT_START:
+            lessons.learn(worked, config)
         lib.set_last_run("build")
 
     if not only and due("tune", lib.cfg_int(config, "TUNER_INTERVAL_SECONDS")):

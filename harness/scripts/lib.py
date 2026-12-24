@@ -373,6 +373,8 @@ def set_retry_count(issue, n: int) -> None:
 
 # How verify.py hands work to a person. build.py reads what they wrote after it.
 READY_NOTE = "Ready for you to merge"
+# How lessons.py starts its comment. build.py must not take it for a person's words.
+LESSON_HEADING = "### What the factory could learn"
 _STATES = ["triage", "needs-approval", "ready", "in-progress", "in-review", "awaiting-merge", "needs-human"]
 
 
