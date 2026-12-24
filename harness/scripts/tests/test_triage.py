@@ -59,8 +59,17 @@ class TriageTest(unittest.TestCase):
         for wait in triage.WAIT:
             self.assertEqual(self.triage([issue(1)], answers(sign_in=0.9, **{wait: 0.9}))[1], [["1", *HIGH]])
 
+    def test_only_work_outside_the_project_files_waits(self):
+        code, edits, _, sent = self.triage([issue(1)], answers(work_outside_the_project=0.9))
+        self.assertEqual((code, edits), (0, [["1", *HIGH]]))
+        self.assertEqual(json.loads(sent[0].data)["questions"]["work_outside_the_project"]["instructions"],
+                         "Does `request` need a change outside the project's own files, such as a domain, "
+                         "a DNS record or a setting in a hosting account?")
+        self.assertEqual(self.bodies, ["Not started by itself, because it may involve: work outside the project. "
+                                       "Please read it. To approve it, add the `state:ready` label."])
+
     def test_starts_low_risk_and_holds_the_rest(self):
-        code, edits, events, sent = self.triage([issue(1), issue(2), issue(3)], answers(), answers(database=0.9), answers(hosting=0.3))
+        code, edits, events, sent = self.triage([issue(1), issue(2), issue(3)], answers(), answers(database=0.9), answers(work_outside_the_project=0.3))
         self.assertEqual((code, events), (0, ["triage_complete"] * 3))
         self.assertEqual(edits, [["1", *LOW], ["2", *HIGH], ["3", *HIGH]])
         self.assertEqual(self.comments, ["2", "3"])

@@ -19,16 +19,17 @@ RISKS = {
     "database": "Does `request` ask for something that needs a new or changed database table or column?",
     "sign_in": "Does `request` ask to change how people log in or what they are allowed to do?",
     "secrets": "Does `request` ask to add or change a password, token, API key or webhook address?",
-    "hosting": "Does `request` ask to change a web address, hosting or deployment setting?",
+    "work_outside_the_project": "Does `request` need a change outside the project's own files, such as a domain, a DNS record or a setting in a hosting account?",
     "deletes_data": "Does `request` ask to delete or overwrite data that people have already saved?",
     "security_problem": "Does `request` report a security problem?",
     # About the goal, because most requests also tell the Builder what to leave alone.
     "agent_freedom": "Is the goal of `request` to give an automated coding agent more freedom than it has now?",
     "skips_check": "Is the goal of `request` to remove, skip or loosen an automated check or a review?",
 }
-# These wait: a person makes the database, password or hosting change, and decides about
-# the factory's own rules. The others only need a close look, which merging already asks for.
-WAIT = {"database", "secrets", "hosting", "agent_freedom", "skips_check"}
+# These wait: a person makes the database or password change and does the work outside the
+# project's files, and decides about the factory's own rules. The others only need a close
+# look, which merging already asks for.
+WAIT = {"database", "secrets", "work_outside_the_project", "agent_freedom", "skips_check"}
 # shortcut: anything but a clear no counts as a risk; tune on real requests once there are some
 CLEAR_NO = 0.3
 # What the owner has to decide before it is built. Not risks: the risk label ignores them.
