@@ -364,6 +364,22 @@ class RenderSinglePassSubstitutionTest(unittest.TestCase):
         self.assertEqual(out, "{{UNKNOWN}}")
 
 
+class ReportTextTest(unittest.TestCase):
+    def test_what_comes_before_the_heading_is_left_out(self):
+        report = "### What changed\nA new page\n\n### Good to know\nNothing"
+        said = f"Both fixes are committed, and I am writing up the report.\n\n{report}\n"
+        self.assertEqual(build.report_text(said), report)
+
+    def test_a_message_without_the_heading_is_kept_whole(self):
+        said = 'Done. I left out "### What changed" this time.\n\nTwo files changed.'
+        self.assertEqual(build.report_text(said), said)
+
+    def test_a_long_report_still_starts_at_the_heading(self):
+        out = build.report_text("Writing it up.\n### What changed\n" + "x" * 5000)
+        self.assertTrue(out.startswith("### What changed\n"))
+        self.assertEqual(len(out), 4000)
+
+
 class SentBackByAPersonTest(unittest.TestCase):
     def feedback(self, *comments):
         body = json.dumps({"comments": [{"body": b, "viewerDidAuthor": ours} for b, ours in comments]})

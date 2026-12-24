@@ -50,6 +50,14 @@ def render(template: str, values: dict[str, str]) -> str:
     return _PLACEHOLDER_RE.sub(_sub, out)
 
 
+def report_text(said: str) -> str:
+    """The Builder's last message, from its report heading on if it has one."""
+    said = said.strip()
+    heading = re.search(r"^### What changed[ \t]*$", said, re.MULTILINE)
+    # A headed report is cut at the end, so that the heading is never lost.
+    return said[heading.start():][:4000] if heading else said[-4000:]
+
+
 def get_prior_feedback(issue) -> str:
     result = lib.run(["gh", "issue", "view", str(issue), "--json", "comments"])
     if result.returncode != 0:
@@ -181,7 +189,7 @@ def main() -> int:
         return 1
 
     lib.set_state_label(issue, "in-review")
-    lib.log_event("build_complete", issue, {"branch": branch, "retry": str(retry), "report": (claude_result.stdout or "").strip()[-4000:]})
+    lib.log_event("build_complete", issue, {"branch": branch, "retry": str(retry), "report": report_text(claude_result.stdout or "")})
 
     _back_to_main(issue)
 
