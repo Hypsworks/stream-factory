@@ -17,6 +17,7 @@ import gate
 import jev
 import lib
 from build import render
+from lib import npm_scripts
 
 PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
 SCREENSHOT_DIR = ".harness-screenshots"
@@ -29,13 +30,6 @@ def _shallow_glob(pattern: str, max_depth: int = 4):
             continue
         if len(parts) <= max_depth:
             yield candidate
-
-
-def npm_scripts() -> dict:
-    try:
-        return json.loads(Path("package.json").read_text(encoding="utf-8")).get("scripts", {})
-    except (OSError, json.JSONDecodeError):
-        return {}
 
 
 def detect_test_cmd() -> list[str] | None:

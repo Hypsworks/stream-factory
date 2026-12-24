@@ -19,7 +19,13 @@ Instructions:
 2. Write or update tests that specifically exercise this change. A test
    that would already pass on the old, broken code does not count.
 3. Run the full test suite yourself and make sure it passes before
-   finishing. Fix failures — do not report success with failing tests.
+   finishing. Fix failures — do not report success with failing tests.{{#SCREENSHOTS}}
+   This project can also take pictures of itself. Run
+   `npm run check -- <the files you changed>`: it saves PNGs in
+   {{SCREENSHOTS}} (`$SCREENSHOTS` is already set to that folder). If your
+   change is visible, open each picture with Read, check that it shows what
+   the issue asks for and looks right, and fix what does not. Do not copy
+   the pictures into the project or commit them.{{/SCREENSHOTS}}
 4. Do not touch: {{FORBIDDEN_PATH_REGEX}}
 5. Keep the diff scoped to this issue only. Do not refactor unrelated code.
    Before finishing, run `git diff --stat main` and confirm the total

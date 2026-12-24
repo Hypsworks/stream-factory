@@ -18,6 +18,7 @@ regardless of the fix under test.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -107,6 +108,64 @@ class BuildLeavesMainCheckedOutTest(unittest.TestCase):
             cwd=self.repo_dir, text=True, capture_output=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class BuilderPicturesTest(BuildLeavesMainCheckedOutTest):
+    """With a "check" script, the Builder can take and see pictures (#109)."""
+
+    scripts = '{"scripts": {"check": "x"}}'
+    env = folder = None
+
+    def setUp(self):
+        super().setUp()
+        (self.repo_dir / "package.json").write_text(self.scripts, encoding="utf-8")
+        _git(self.repo_dir, "add", ".")
+        _git(self.repo_dir, "commit", "-q", "-m", "package")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.repo_dir)
+
+    def _fake_run(self, cmd, **kwargs):
+        if cmd[0] == "claude":
+            self.prompt, self.env = cmd[2], kwargs.get("env")
+            if self.env:
+                self.folder = Path(self.env["SCREENSHOTS"])
+                (self.folder / "demo.png").write_bytes(b"picture")
+        return super()._fake_run(cmd, **kwargs)
+
+    def _build(self):
+        with mock.patch.object(lib, "run", side_effect=self._fake_run), \
+             mock.patch.object(lib, "load_config", return_value={"FORBIDDEN_PATH_REGEX": "migrations/"}), \
+             mock.patch.object(lib, "bump_counter"), \
+             mock.patch.object(lib, "sync_main", return_value=""), \
+             mock.patch.object(lib, "log_event"), \
+             mock.patch.object(sys, "argv", ["build.py", "1"]):
+            self.assertEqual(build.main(), 0)
+
+    def test_builder_is_told_how_to_take_and_see_pictures(self):
+        self._build()
+        self.assertIn("npm run check -- <the files you changed>", self.prompt)
+        self.assertIn(str(self.folder), self.prompt)
+        self.assertIn("open each picture with Read", self.prompt)
+
+    def test_pictures_stay_out_of_the_repo_and_are_deleted(self):
+        self._build()
+        self.assertNotIn(self.repo_dir.resolve(), self.folder.resolve().parents)
+        self.assertFalse(self.folder.exists())
+        self.assertNotIn(".png", _git(self.repo_dir, "log", "--all", "--name-only").stdout)
+
+
+class BuilderWithoutCheckScriptTest(BuilderPicturesTest):
+    scripts = '{"scripts": {"test": "x"}}'
+
+    def test_builder_is_told_how_to_take_and_see_pictures(self):
+        self._build()
+        self.assertIn("do not report success with failing tests.\n4. Do not touch", self.prompt)
+        self.assertNotIn("SCREENSHOTS", self.prompt)
+        self.assertNotIn("npm run check", self.prompt)
+
+    def test_pictures_stay_out_of_the_repo_and_are_deleted(self):
+        self._build()
+        self.assertIsNone(self.env)
 
 
 class BuildInfraFailureTest(unittest.TestCase):
