@@ -95,7 +95,7 @@ While `run.py` keeps running (not with `--job`), it saves this file on that repo
 a day: `{"date": "2026-12-24", "merged": 19, "repos": 4, "builds": 26, "sentBack": 4}`. **Saving may publish
 that website**, if it deploys from `main`, and no review or pull request comes first, whatever `AUTO_MERGE` says.
 
-The numbers are totals over all repos: the factory's pull requests that GitHub says are merged, repos with at
+The numbers are totals over all repos: the factory's pull requests that GitHub says are merged since its logs began, repos with at
 least one, finished builds, and builds the reviewer sent back (from the logs). The file holds no name or other
 text. Nothing is saved when no number changed, a number or the saved file can't be read, or a total is lower
 than the saved one; the log says why (`numbers_not_saved`). After a failure it tries again the next day. A file

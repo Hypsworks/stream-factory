@@ -21,17 +21,21 @@ def _gh(*args: str, target: dict | None = None, **kwargs):
 
 def totals(targets: list[dict]) -> dict[str, int]:
     """Over all repos. Raises when one of them can't be read, rather than counting too little."""
+    logs = stats.logs().values()
+    # Older pull requests have no builds in the logs, so counting them would not add up.
+    start = min((event["ts"] for events in logs for event in events if "ts" in event), default="9999")
     merged = set()  # by address, so two settings files for one repo count it once
     for target in targets or [{}]:
         listed = _gh("pr", "list", "--state", "merged", "--limit", "100000",
-                     "--json", "url,headRefName,isCrossRepository", target=target)
+                     "--json", "url,headRefName,isCrossRepository,mergedAt", target=target)
         if listed.returncode != 0:
             raise OSError(f"can't list merged pull requests: {(listed.stderr or '').strip()}")
         # A fork can name its branch anything, so those are never the factory's.
         merged |= {pull["url"] for pull in json.loads(listed.stdout)
-                   if pull["headRefName"].startswith(FACTORY_BRANCHES) and not pull["isCrossRepository"]}
+                   if pull["headRefName"].startswith(FACTORY_BRANCHES) and not pull["isCrossRepository"]
+                   and pull["mergedAt"] >= start}
     builds = sent_back = 0
-    for events in stats.logs().values():
+    for events in logs:
         by_issue = defaultdict(list)
         for event in events:
             by_issue[str(event.get("issue"))].append(event)

@@ -21,8 +21,9 @@ CONFIG = {"NUMBERS_REPO": "me/website", "NUMBERS_FILE": "data/factory.json"}
 TOTALS = {"merged": 2, "repos": 1, "builds": 3, "sentBack": 1}
 
 
-def pull(number: int, branch: str, fork: bool = False) -> dict:
-    return {"url": f"https://github.com/me/secret-site/pull/{number}", "headRefName": branch, "isCrossRepository": fork}
+def pull(number: int, branch: str, fork: bool = False, merged: str = "2999-01-01T00:00:00Z") -> dict:
+    return {"url": f"https://github.com/me/secret-site/pull/{number}", "headRefName": branch, "isCrossRepository": fork,
+            "mergedAt": merged}
 
 
 class PublishTest(unittest.TestCase):
@@ -42,7 +43,8 @@ class PublishTest(unittest.TestCase):
                                     ("build_complete", 2, "")):
             lib.log_event(name, issue, {"reason": reason})
         self.pulls = [pull(1, "auto/issue-1"), pull(2, "tuner/2026"), pull(3, "feature/by-hand"),
-                      pull(4, "auto/issue-9", fork=True)]
+                      pull(4, "auto/issue-9", fork=True),
+                      pull(5, "auto/issue-3", merged="2020-01-01T00:00:00Z")]  # from before the log
         self.saved, self.failing, self.calls, self.puts = None, "", [], []
 
     def command(self, cmd, **kwargs):
