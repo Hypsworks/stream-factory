@@ -53,6 +53,11 @@ def render(template: str, values: dict[str, str]) -> str:
     return _PLACEHOLDER_RE.sub(_sub, out)
 
 
+def commands(tools: str) -> str:
+    """The Bash commands in an --allowedTools list, for the prompt."""
+    return ", ".join(f"`{name}`" for name in re.findall(r"Bash\((.+?)(?::\*)?\)", tools)) or "nothing else"
+
+
 def report_text(said: str) -> str:
     """The Builder's last message, from its report heading on if it has one."""
     said = said.strip()
@@ -138,6 +143,7 @@ def main() -> int:
             "BRANCH_NAME": branch,
             "RETRY_COUNT": str(retry),
             "FORBIDDEN_PATH_REGEX": config["FORBIDDEN_PATH_REGEX"],
+            "COMMANDS": commands(config.get("BUILDER_TOOLS", DEFAULT_TOOLS)),
             "ISSUE_BODY": issue_body,
             "PRIOR_FEEDBACK": prior_feedback,
             "SCREENSHOTS": pictures,

@@ -423,6 +423,15 @@ class RenderSinglePassSubstitutionTest(unittest.TestCase):
         self.assertEqual(out, "{{UNKNOWN}}")
 
 
+class CommandsTest(unittest.TestCase):
+    def test_the_builder_is_told_what_it_may_run(self):
+        self.assertEqual(build.commands("Read,Bash(git add:*),Bash(npm test:*),Bash(make)"), "`git add`, `npm test`, `make`")
+        self.assertEqual(build.commands("Read,Edit"), "nothing else")
+
+    def test_the_prompt_has_a_place_for_it(self):
+        self.assertIn("{{COMMANDS}}", (build.PROMPTS_DIR / "builder.md").read_text(encoding="utf-8"))
+
+
 class ReportTextTest(unittest.TestCase):
     def test_what_comes_before_the_heading_is_left_out(self):
         report = "### What changed\nA new page\n\n### Good to know\nNothing"
