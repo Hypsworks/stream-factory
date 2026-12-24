@@ -28,6 +28,13 @@ issue with what to change and add the `state:ready` label. The Builder may run g
 `BUILDER_TOOLS` in `config.env`, where `CLAUDE_MODEL` also picks the model (the format is `--allowedTools`). When Claude's
 usage limit is reached it waits and carries on, instead of failing the work.
 
+The Builder deletes files with `git rm`, not `rm`: git refuses anything outside
+the project. To remove a file it has just made, it adds it to git first. It is
+told to delete only its own files and ones its change makes useless, but that is
+an instruction, not a lock: the gate blocks deleting a committed forbidden file,
+but can't see a file git never committed. If you set `BUILDER_TOOLS` yourself,
+include `Bash(git rm:*)`.
+
 If the target repo's `package.json` has a `check` script, it runs on the changed
 files after the tests. Exit code 1 sends the work back to the Builder, anything
 else but 0 stops for a person. PNGs it saves in `$SCREENSHOTS` are shown to the

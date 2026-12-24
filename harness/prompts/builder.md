@@ -44,6 +44,10 @@ Run them exactly like that, one at a time, from the folder you start in.
 Piping into `tail` is fine.
 - Change files only with Edit and Write, never with `sed -i`, `>`, `>>` or a
   script. For many changes in one file, use several Edits.
+- Delete files with `git rm`, never `rm`. Delete only files you created
+  yourself and files your change makes useless. A new file that is not committed
+  yet needs `git add <file>` first (`git add -f` if git ignores it), then
+  `git rm -f <file>`. Remove your temporary files before you finish.
 - Do not write helper scripts, in `/tmp` or anywhere else: you can't run them.
   What you want to try out belongs in the project's tests.
 
