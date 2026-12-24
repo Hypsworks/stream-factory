@@ -348,7 +348,7 @@ def set_retry_count(issue, n: int) -> None:
 
 # How verify.py hands work to a person. build.py reads what they wrote after it.
 READY_NOTE = "Ready for you to merge"
-_STATES = ["triage", "ready", "in-progress", "in-review", "awaiting-merge", "needs-human"]
+_STATES = ["triage", "needs-approval", "ready", "in-progress", "in-review", "awaiting-merge", "needs-human"]
 
 
 def set_state_label(issue, new_state: str) -> None:

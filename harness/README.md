@@ -105,7 +105,8 @@ user, so code they write could read another repo's sign-in.
 
 ## State machine (issue labels)
 ```
-state:triage  -> waits for a person: needs preparing, or filed by the Scanner
+state:triage  -> new, not sorted yet
+state:needs-approval -> read this one: nothing happens until you add state:ready
 state:ready   -> queued for Builder
 state:in-progress -> Builder actively working
 state:in-review   -> Builder done, waiting on gate + Verifier
@@ -118,9 +119,12 @@ risk label from the Triager (see below). With the Triager on, a new issue needs 
 - `risk:low` starts by itself.
 - `risk:medium` also starts, with a comment on what to look at before merging: it
   touches logins, permissions, saved data or a security problem.
-- `risk:high` gets a comment and waits until you add `state:ready`: a person has
+- `risk:high` gets a comment and `state:needs-approval`, and waits until you add `state:ready`: a person has
   to prepare it (database, password, hosting), or it is about the factory's own
   rules. With `AUTO_MERGE=true` everything that isn't low waits.
+
+Put `state:needs-approval` on a new issue yourself to hold it, whatever its risk. If it is
+already queued, take `state:ready` off as well.
 
 ## Files
 - `prompts/*.md` — the actual instructions given to each agent. Only the

@@ -219,7 +219,7 @@ class SetStateLabelTest(unittest.TestCase):
         with mock.patch.object(lib, "run", side_effect=fake):
             lib.set_state_label("1", "in-review")
 
-        for state in ("triage", "ready", "in-progress", "in-review", "needs-human"):
+        for state in ("triage", "needs-approval", "ready", "in-progress", "in-review", "needs-human"):
             self.assertIn(["gh", "issue", "edit", "1", "--remove-label", f"state:{state}"], calls)
         self.assertIn(["gh", "issue", "edit", "1", "--add-label", "state:in-review"], calls)
         # The add must come after all the removes, else a stale label could
