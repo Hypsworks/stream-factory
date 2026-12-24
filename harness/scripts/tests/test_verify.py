@@ -701,6 +701,15 @@ class ReportTest(_MainPipelineTestBase):
         with mock.patch.object(jev, "unmet", return_value={}):
             self.assertIn("Jev found every requirement met", self.finish("false")[1])
 
+    def test_with_only_tests_asked_for_jev_is_not_said_to_have_checked(self):
+        self.retry_label = "T\n\n- Tests cover it."  # what `gh issue view` answers
+        with mock.patch.object(jev, "ask") as ask:
+            code, said = self.finish("true")
+        self.assertEqual(code, 0)
+        ask.assert_not_called()
+        self.assertIn("Jev was not asked", said)
+        self.assertNotIn("Jev found", said)
+
     def test_a_crash_is_explained(self):
         self.claude_returncode = 1
         self.assertIn("needs a person", self.finish("false")[1])

@@ -164,7 +164,8 @@ already queued, take `state:ready` off as well.
   are sent to TypeSafe. It is a hint, not a safety check: it reads only the
   issue, not the code. The gate still blocks forbidden paths.
 - `scripts/jev.py` — the questions to Jev. Before the review, `verify.py` asks it
-  about each requirement of the issue: does the changed code meet it? Doubts go
+  about each sentence of each requirement, leaving out what is about tests (it
+  only gets the code): does the changed code meet it? Doubts go
   to the reviewer, who must find the lines that prove them wrong, and into the
   report. Work with an open doubt is never merged by itself. The changed code is
   sent to TypeSafe. In a test with

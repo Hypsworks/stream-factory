@@ -148,7 +148,7 @@ def outside_checks(pr: str) -> tuple[list[str], list[str]]:
     return failed, running
 
 
-def report(issue, base: str, branch: str, checked: bool, doubts: dict[str, float] | None, proved: str | None, failed: list[str], running: list[str]) -> str:
+def report(issue, base: str, branch: str, checked: bool, doubts: dict[str, float] | None, proved: str | None, failed: list[str], running: list[str], asked: bool = True) -> str:
     """What was done and why (the Builder's words), what was checked, and what it took (from the log)."""
     events = lib.issue_events(issue)
     calls = [e for e in events if e.get("event") == "claude_call"]
@@ -165,7 +165,9 @@ def report(issue, base: str, branch: str, checked: bool, doubts: dict[str, float
         fence = "`" * 8
         lines += ["- ⚠️ **`npm run prove` failed**, so the project's check may no longer notice when something breaks. "
                   "Its last lines:", "", fence, proved, fence, ""]
-    if doubts is None:
+    if not asked:
+        lines.append("- Jev was not asked: the requirements listed are only about tests.")
+    elif doubts is None:
         lines.append("- Jev did not answer, so its check was skipped.")
     elif not doubts:
         lines.append("- Jev found every requirement met in the code.")
@@ -285,7 +287,7 @@ def main() -> int:
         os.symlink(Path("node_modules").resolve(), Path(workdir) / "node_modules", target_is_directory=True)
     os.chdir(workdir)
     tests_passed, test_output, verdict, issue_text, checked = False, "", None, "", False
-    check_code, check_output, pictures, doubts, proved = 0, "", {}, None, None
+    check_code, check_output, pictures, doubts, proved, asked = 0, "", {}, None, None, True
     try:
         gate_passed, gate_reason = gate.check_gate(issue, branch, base, config)
         if gate_passed:
@@ -302,7 +304,8 @@ def main() -> int:
             issue_text = lib.run(
                 ["gh", "issue", "view", str(issue), "--json", "title,body", "-q", '.title + "\\n\\n" + .body']
             ).stdout
-            doubts = ask_jev(issue, base, branch, issue_text, config.get("TYPESAFE_API_KEY", ""))
+            asked = bool(jev.requirements(issue_text))
+            doubts = ask_jev(issue, base, branch, issue_text, config.get("TYPESAFE_API_KEY", "")) if asked else {}
             values = {
                 "ISSUE_NUMBER": str(issue),
                 "BRANCH_NAME": branch,
@@ -373,7 +376,7 @@ def main() -> int:
         lib.run(["gh", "pr", "comment", pr, "--body", "Auto-verified by the Verifier agent."])
     publish_pictures(pr, issue, tested_sha, pictures)
     failed, running = outside_checks(pr)
-    done = report(issue, base, branch, checked, doubts, proved, failed, running)
+    done = report(issue, base, branch, checked, doubts, proved, failed, running, asked)
     lib.run(["gh", "pr", "edit", pr, "--body", f"Closes #{issue}.\n\n{done}"])
     link = pr if pr.startswith("http") else f"#{pr}"
 
