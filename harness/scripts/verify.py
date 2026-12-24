@@ -9,6 +9,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import gate
@@ -96,12 +97,61 @@ def approved(output: str) -> bool:
     return re.findall(r"^[`*]*VERDICT: (APPROVE|REJECT)\b", output, re.MULTILINE) == ["APPROVE"]
 
 
+def outside_checks(pr: str) -> tuple[list[str], list[str]]:
+    """Checks other services run on the pull request, such as a Cloudflare test
+    build: links to the ones that failed, and to the ones still running after two minutes."""
+    failed, running = [], []
+    for attempt in range(9):
+        seen = lib.run(["gh", "pr", "view", pr, "--json", "statusCheckRollup", "-q", ".statusCheckRollup"])
+        try:
+            checks = json.loads(seen.stdout or "[]") or []
+        except json.JSONDecodeError:
+            checks = []
+        failed, running = [], []
+        for check in checks:
+            result = check.get("conclusion") or check.get("state") or ""
+            link = f"[{check.get('name') or check.get('context')}]({check.get('detailsUrl') or check.get('targetUrl')})"
+            if result in ("", "PENDING", "EXPECTED"):
+                running.append(link)
+            elif result not in ("SUCCESS", "NEUTRAL", "SKIPPED"):
+                failed.append(link)
+        if not running or lib.is_halted():
+            break
+        if attempt < 8:
+            time.sleep(15)
+    return failed, running
+
+
+def report(issue, base: str, branch: str, checked: bool, failed: list[str], running: list[str]) -> str:
+    """What was done and why (the Builder's words), what was checked, and what it took (from the log)."""
+    events = lib.issue_events(issue)
+    calls = [e for e in events if e.get("event") == "claude_call"]
+    told = [e["report"] for e in events if e.get("event") == "build_complete" and e.get("report")]
+    if not told:
+        told = [lib.run(["git", "log", "--reverse", "--format=%B", f"{base}..{branch}"]).stdout.strip()]
+    lines = [told[-1], "", "### Checked", "- The tests pass."]
+    if checked:
+        lines.append("- The project's own check (`npm run check`) passes.")
+    lines.append("- A second agent, which only sees the result, approved it.")
+    lines += [f"- ⚠️ **Failed outside the factory: {link}.** Look at it before merging." for link in failed]
+    lines += [f"- Still running: {link}." for link in running]
+    lines += ["", "### Changed files"]
+    for row in lib.run(["git", "diff", "--numstat", base, branch]).stdout.splitlines():
+        added, removed, name = row.split("\t")
+        lines.append(f"- `{name}` (+{added} −{removed})")
+    models = ", ".join(sorted({e["model"] for e in calls if e.get("model")})) or "model not recorded"
+    builds = sum(e.get("stage") == "build" for e in calls)
+    lines += ["", f"Built in {builds} {'try' if builds == 1 else 'tries'} with {models}, about "
+              f"${sum(e.get('cost_usd', 0) for e in calls):.2f} at API prices."]
+    return "\n".join(lines)
+
+
 def reject(issue, config: dict, reason: str) -> int:
     """Send the work back to the Builder, or to a person once retries run out."""
-    new_retry = lib.get_retry_count(issue) + 1
+    new_retry, tries = lib.get_retry_count(issue) + 1, lib.cfg_int(config, "MAX_RETRIES")
     lib.run(["gh", "issue", "comment", str(issue), "--body", reason])
-    if new_retry >= lib.cfg_int(config, "MAX_RETRIES"):
-        lib.set_state_label(issue, "needs-human")
+    if new_retry >= tries:
+        lib.ask_person(issue, f"It was sent back {tries} times. The comment above has the last reason.", "")
         lib.log_event("verify_reject_final", issue, {"reason": reason})
     else:
         lib.set_retry_count(issue, new_retry)
@@ -113,7 +163,7 @@ def reject(issue, config: dict, reason: str) -> int:
 
 def stop(issue, reason: str, detail: str) -> int:
     """Something other than the code went wrong: a person has to look."""
-    lib.set_state_label(issue, "needs-human")
+    lib.ask_person(issue, f"Something other than the code went wrong: {reason}.", detail)
     lib.log_event("verify_error", issue, {"reason": reason, "detail": detail[-2000:]})
     print(f"ERROR: {reason}: {detail}")
     return 1
@@ -196,7 +246,7 @@ def main() -> int:
     if Path("node_modules").is_dir():  # git leaves installed packages out of the new copy
         os.symlink(Path("node_modules").resolve(), Path(workdir) / "node_modules", target_is_directory=True)
     os.chdir(workdir)
-    tests_passed, test_output, verdict = False, "", None
+    tests_passed, test_output, verdict, issue_text, checked = False, "", None, "", False
     check_code, check_output, pictures = 0, "", {}
     try:
         gate_passed, gate_reason = gate.check_gate(issue, branch, base, config)
@@ -208,6 +258,7 @@ def main() -> int:
         if gate_passed and tests_passed:
             changed = lib.run(["git", "diff", "--name-only", base, branch]).stdout.splitlines()
             check_code, check_output, pictures = run_repo_check(changed)
+            checked = "check" in npm_scripts()
         if gate_passed and tests_passed and check_code == 0:
             pre_fix_output = pre_fix_test_output(base, branch, changed_test_files(base, branch))
             issue_text = lib.run(
@@ -240,8 +291,7 @@ def main() -> int:
         return 1
 
     if not gate_passed:
-        lib.set_state_label(issue, "needs-human")
-        lib.run(["gh", "issue", "comment", str(issue), "--body", f"REASON: gate check failed: {gate_reason}"])
+        lib.ask_person(issue, "A safety check does not allow this change:", gate_reason)
         lib.log_event("verify_reject_gate", issue, {"reason": gate_reason})
         print(f"REJECTED (gate): {gate_reason}")
         return 1
@@ -270,13 +320,17 @@ def main() -> int:
     ).stdout.strip()
     if not pr or pr == "null":
         created = lib.run(["gh", "pr", "create", "--head", branch, "--base", "main",
-                           "--title", f"Fixes #{issue}", "--body", f"Auto-verified. Closes #{issue}."])
+                           "--title", issue_text.split("\n")[0].strip() or f"Fixes #{issue}", "--body", f"Closes #{issue}."])
         if created.returncode != 0:
             return stop(issue, "gh pr create failed", (created.stderr or created.stdout or "").strip())
         pr = created.stdout.strip() or branch
     else:
         lib.run(["gh", "pr", "comment", pr, "--body", "Auto-verified by the Verifier agent."])
     publish_pictures(pr, issue, tested_sha, pictures)
+    failed, running = outside_checks(pr)
+    done = report(issue, base, branch, checked, failed, running)
+    lib.run(["gh", "pr", "edit", pr, "--body", f"Closes #{issue}.\n\n{done}"])
+    link = pr if pr.startswith("http") else f"#{pr}"
 
     if lib.is_halted():
         print("VERIFY STOPPED: halt.lock found, nothing merged")
@@ -284,13 +338,14 @@ def main() -> int:
 
     if not lib.auto_merge(config):
         lib.run(["gh", "issue", "comment", str(issue), "--body",
-                 f"{lib.READY_NOTE}: {pr if pr.startswith('http') else '#' + pr}\n\nThe checks passed and the reviewer approved. To send "
-                 "it back, comment here with what to change, then add the `state:ready` label."])
+                 f"{lib.READY_NOTE}: {link}\n\n{done}\n\nTo send it back, comment here with what to change, then add the `state:ready` label."])
         lib.set_state_label(issue, "awaiting-merge")
         lib.log_event("verify_awaiting_merge", issue, {"pr": pr})
         print("APPROVED, waiting for a person to merge")
         return 0
 
+    if failed or running:
+        return stop(issue, "a check outside the factory did not pass, so it was not merged", "\n".join(failed + running))
     merged = lib.run(["gh", "pr", "merge", branch, "--squash", "--delete-branch", "--match-head-commit", tested_sha])
     if merged.returncode != 0:
         return stop(issue, "gh pr merge failed", (merged.stderr or merged.stdout or "").strip())
@@ -299,7 +354,9 @@ def main() -> int:
     if pr_state != "MERGED":
         return stop(issue, "merge not confirmed", f"pull request {pr} is {pr_state or 'unknown'}")
 
-    lib.run(["gh", "issue", "close", str(issue), "--comment", "Auto-verified and merged."])
+    # Its own command: merging already closed the issue, and then close --comment says nothing.
+    lib.run(["gh", "issue", "comment", str(issue), "--body", f"Done and merged: {link}\n\n{done}"])
+    lib.run(["gh", "issue", "close", str(issue)])
     lib.run(["gh", "issue", "edit", str(issue), "--remove-label", "state:in-review"])
     lib.log_event("verify_approve", issue, {})
     print("APPROVED")
