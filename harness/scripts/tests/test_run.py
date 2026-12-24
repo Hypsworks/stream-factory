@@ -27,6 +27,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import lib  # noqa: E402
+import overseer  # noqa: E402
 import run  # noqa: E402
 
 
@@ -134,15 +135,16 @@ class WaitingTest(unittest.TestCase):
 
 
 class RunJobTest(unittest.TestCase):
-    def job(self, args, statuses, code=0, halted=(False,) * 9):
+    def job(self, args, statuses, code=0, halted=(False,) * 9, calls=0):
         targets = [{"cwd": Path("a"), "env": {"HARNESS_REPO_CONFIG": "/x/site.env"}}]
         with mock.patch.object(run, "issue_status", side_effect=statuses), \
              mock.patch.object(lib, "is_halted", side_effect=halted), mock.patch.object(lib, "HALT_FILE"), \
              mock.patch.object(lib, "bump_counter"), mock.patch.object(lib, "reset_daily_counters_if_new_day"), \
              mock.patch.object(lib, "run", return_value=SimpleNamespace(stdout="url")), \
+             mock.patch.object(lib, "get_counter", return_value=calls), \
              mock.patch.object(run.time, "sleep"), \
              mock.patch.object(run.subprocess, "run", return_value=SimpleNamespace(returncode=code)) as sub:
-            return run.run_job(args, {"LOOP_TICK_SECONDS": "1"}, targets), sub.call_count
+            return run.run_job(args, {"LOOP_TICK_SECONDS": "1", "MAX_DAILY_CLAUDE_CALLS": "9"}, targets), sub.call_count
 
     def test_runs_until_a_person_is_needed(self):
         self.assertEqual(self.job(["site", "7"], ["ready", "ready", "in-review", "awaiting-merge"]), (0, 3))
@@ -152,6 +154,10 @@ class RunJobTest(unittest.TestCase):
         self.assertEqual(self.job(["site", "7"], ["ready"], code=lib.CANT_START), (1, 1))
         self.assertEqual(self.job(["site", "7"], ["ready"], code=1), (1, 1))
         self.assertEqual(self.job(["site", "7"], ["ready"], halted=[False, True]), (1, 1))
+
+    def test_does_not_wait_for_the_next_day(self):
+        self.assertEqual(self.job(["site", "7"], ["ready", "in-review"], calls=9), (1, 1))
+        self.assertEqual(self.job(["site", "7"], ["ready", "awaiting-merge"], calls=9), (0, 1))
 
     def test_refuses_bad_input_before_working(self):
         for args in (["site"], ["site", ""], ["site", "x"], ["nope", "7"], ["7"], []):
@@ -186,6 +192,53 @@ class OverseerCrashTest(unittest.TestCase):
              mock.patch.object(lib, "halt_daemon") as halt:
             self.assertEqual(run.main(), 1)
         halt.assert_called_once()
+
+
+class DailyLimitTest(unittest.TestCase):
+    CONFIG = {"MAX_DAILY_CYCLES": "50", "MAX_DAILY_CLAUDE_CALLS": "9", "REJECT_RATE_WINDOW": "3", "MAX_REJECT_RATE": "0.5",
+              "HALT_ON_HUMAN_REOPEN": "false", "SCAN_INTERVAL_SECONDS": "0", "TRIAGE_INTERVAL_SECONDS": "1",
+              "BUILD_INTERVAL_SECONDS": "0", "TUNER_INTERVAL_SECONDS": "0"}
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name, file in (("STATE_FILE", "state.json"), ("HALT_FILE", "halt.lock"), ("LOG_FILE", "log.jsonl")):
+            patcher = mock.patch.object(lib, name, Path(folder.name) / file)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def round(self, calls, day, cycles=0, log=""):
+        """Overseer and one round, as on that day. Returns (stages started, messages sent, stopped)."""
+        lib.LOG_FILE.write_text(log, encoding="utf-8")
+        state = json.loads(lib.STATE_FILE.read_text(encoding="utf-8")) if lib.STATE_FILE.exists() else {}
+        if calls is not None:
+            state.update(date="2026-01-01", daily_claude_calls=calls, daily_cycles=cycles)
+        lib.STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
+        started = []
+
+        def stage(name, *args):
+            if name == "overseer.py":
+                return SimpleNamespace(returncode=overseer.main())
+            started.append(name)
+        with mock.patch.object(run, "run_stage", side_effect=stage), mock.patch.object(lib, "datetime") as clock, \
+             mock.patch.object(lib, "load_config", return_value=self.CONFIG), mock.patch.object(lib, "tell_person") as told:
+            clock.now.return_value.strftime.return_value = day
+            run.one_round(self.CONFIG)
+        return started, told.call_count, lib.is_halted()
+
+    def test_waits_until_the_count_starts_again_and_says_so_once(self):
+        self.assertEqual(self.round(8, "2026-01-01"), (["triage.py"], 0, False))
+        self.assertEqual(self.round(9, "2026-01-01"), ([], 1, False))
+        self.assertEqual(self.round(None, "2026-01-01"), ([], 0, False))
+        with mock.patch.object(run, "due", side_effect=lambda stage, seconds: stage == "triage"):
+            self.assertEqual(self.round(None, "2026-01-02"), (["triage.py"], 0, False))
+        self.assertEqual(lib.get_counter("daily_claude_calls"), 0)
+
+    def test_other_reasons_still_stop_it_until_a_person_looks(self):
+        self.assertEqual(self.round(9, "2026-01-01", cycles=50), ([], 0, True))
+        lib.HALT_FILE.unlink()
+        rejected = '{"event": "verify_reject_final", "issue": "1"}\n' * 3
+        self.assertEqual(self.round(9, "2026-01-01", log=rejected)[2], True)
 
 
 class SeveralReposTest(unittest.TestCase):

@@ -32,6 +32,7 @@ import lib
 SCRIPTS_DIR = Path(__file__).parent
 REPOS_DIR = SCRIPTS_DIR.parent / "repos"
 JOB_MINUTES = 40
+DAILY_LIMIT = "daily limit of Claude calls reached, the count starts again at midnight UTC"
 
 
 def run_stage(name: str, *args: str) -> subprocess.CompletedProcess:
@@ -152,6 +153,9 @@ def one_round(config: dict, only: str = "") -> int:
     if lib.is_paused():
         print("paused: usage limit reached")
         return 0
+    if lib.daily_limit_reached(config):
+        print(DAILY_LIMIT)
+        return 0
 
     if not only and due("scan", lib.cfg_int(config, "SCAN_INTERVAL_SECONDS")):
         print("=== scan ===")
@@ -237,6 +241,9 @@ def run_job(args: list[str], config: dict, targets: list[dict]) -> int:
                 return 1
             status = issue_status(number, target)
             if status in ("ready", "in-review"):
+                if lib.daily_limit_reached(config):  # waiting would run into the time limit, which stops everything
+                    print(f"stopped: {DAILY_LIMIT}")
+                    return 1
                 time.sleep(lib.cfg_int(config, "LOOP_TICK_SECONDS"))
     finally:
         timer.cancel()
