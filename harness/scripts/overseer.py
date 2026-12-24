@@ -63,9 +63,8 @@ def main() -> int:
     if lib.get_counter("daily_cycles") >= lib.cfg_int(config, "MAX_DAILY_CYCLES"):
         lib.halt_daemon(f"daily cycle cap reached ({config['MAX_DAILY_CYCLES']})")
         return 0
-    if lib.get_counter("daily_claude_calls") >= lib.cfg_int(config, "MAX_DAILY_CLAUDE_CALLS"):
-        lib.halt_daemon(f"daily claude call cap reached ({config['MAX_DAILY_CLAUDE_CALLS']})")
-        return 0
+    if lib.daily_limit_reached(config):
+        lib.tell_daily_limit(config)  # run.py starts nothing until the count starts again
 
     ok, reason = check_reject_rate(config)
     if not ok:

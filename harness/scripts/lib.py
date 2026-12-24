@@ -313,6 +313,22 @@ def reset_daily_counters_if_new_day() -> None:
         _write_state(state)
 
 
+def daily_limit_reached(config: dict) -> bool:
+    """True until the count starts again at midnight UTC."""
+    return get_counter("daily_claude_calls") >= cfg_int(config, "MAX_DAILY_CLAUDE_CALLS")
+
+
+def tell_daily_limit(config: dict) -> None:
+    """Say it once a day."""
+    state = _read_state()
+    if state.get("limit_told") == state.get("date"):
+        return
+    state["limit_told"] = state.get("date")
+    _write_state(state)
+    midnight = (int(time.time()) // 86400 + 1) * 86400  # Discord shows <t:...> in the reader's own time
+    tell_person(f"⏸️ **Daily limit reached** ({config['MAX_DAILY_CLAUDE_CALLS']} Claude calls). It carries on by itself at <t:{midnight}:t>.")
+
+
 def bump_counter(key: str) -> None:
     state = _read_state()
     state[key] = state.get(key, 0) + 1

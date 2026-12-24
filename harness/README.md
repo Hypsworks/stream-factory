@@ -88,8 +88,9 @@ For Discord messages when it stops, needs you or has something to merge, run
 made in your channel. It can't tell you about a power cut: nothing runs then.
 
 It then picks up new issues by itself (see `scripts/triage.py`), and builds
-whatever gets the `state:ready` label. When a limit stops it, it
-stays off, also after a restart, until `factory on`. While it is on, `--job` is
+whatever gets the `state:ready` label. After the daily limit of Claude calls it
+waits, and carries on by itself when the count starts again at midnight UTC.
+When anything else stops it, it stays off, also after a restart, until `factory on`. While it is on, `--job` is
 refused. One agent or test run may take 30 minutes at most.
 
 `factory update` installs the newest `main` of this repo. It waits for a running
@@ -189,6 +190,7 @@ pick up where it left off.
 - `MAX_RETRIES` per issue before `state:needs-human`
 - `MAX_OPEN_AUTO_ISSUES` — Scanner stops filing once backlog this large
 - `MAX_REJECT_RATE` over trailing N issues — Overseer halts daemon
-- `MAX_DAILY_CYCLES` / `MAX_DAILY_CLAUDE_CALLS` — hard daily ceiling
+- `MAX_DAILY_CYCLES` — hard daily ceiling, Overseer halts daemon
+- `MAX_DAILY_CLAUDE_CALLS` — hard daily ceiling, waits for the next day (midnight UTC)
 - oscillation check in gate.py — same file touched by 3+ consecutive
   attempts across an issue's history with no net diff progress
