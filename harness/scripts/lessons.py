@@ -70,13 +70,19 @@ def _ask(issue: str, config: dict, events: list[dict]) -> None:
         lib.log_event("lesson_failed", issue, {"detail": (result.stderr or result.stdout or "")[-2000:]})
         return
 
-    nothing = answer.strip(" .*`\"'").lower() == "nothing"
-    text = "Nothing." if nothing else answer[:4000].replace("@", "@\u200b")  # no one gets mentioned
+    nothing, text = read_answer(answer)
     if repeats and not nothing:
         text += f"\n\nThis came up before: {', '.join(repeats)}."
     problem = post(issue, f"{lib.LESSON_HEADING}\n\n{text}", label=not nothing)
     if problem:
         lib.log_event("lesson_failed", issue, {"detail": problem[-2000:]})
+
+
+def read_answer(answer: str) -> tuple[bool, str]:
+    """Whether it says there is nothing to change, often with the reason below it, and the text to post."""
+    said = re.match(r"\W*nothing\W*(\n|$)", answer, re.IGNORECASE)
+    text = f"Nothing.\n\n{answer[said.end():].strip()}".strip() if said else answer
+    return bool(said), text[:4000].replace("@", "@\u200b")  # no one gets mentioned
 
 
 def post(issue: str, body: str, label: bool) -> str:

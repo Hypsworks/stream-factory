@@ -108,6 +108,11 @@ class LessonTest(unittest.TestCase):
         self.assertEqual(self.comments(), ["### What the factory could learn\n\nNothing."])
         self.assertFalse(self.labelled())
 
+    def test_nothing_with_a_reason_is_still_nothing(self):
+        self.assertEqual(lessons.read_answer("NOTHING\n\nToo few jobs, says @x."), (True, "Nothing.\n\nToo few jobs, says @\u200bx."))
+        self.assertEqual(lessons.read_answer("**Nothing.**"), (True, "Nothing."))
+        self.assertEqual(lessons.read_answer("Nothing checks the names. Add a test."), (False, "Nothing checks the names. Add a test."))
+
     def test_a_repeat_links_the_earlier_ones(self):
         said = comment(f"{lib.LESSON_HEADING}\n\nRun the linter first.")
         self.earlier = [{"number": 3, "comments": [said]}, {"number": 4, "comments": [{**said, "viewerDidAuthor": False}]}]

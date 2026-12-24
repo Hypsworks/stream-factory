@@ -3,7 +3,6 @@
 what change to the factory would help most? Never names or quotes another repo. Usage: stats.py"""
 from __future__ import annotations
 
-import re
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -137,8 +136,7 @@ def _ask(issue: str, config: dict, jobs: list[dict]) -> None:
     if result.returncode != 0 or not answer:
         lib.log_event("numbers_failed", issue, {"detail": (result.stderr or result.stdout or "")[-2000:]})
         return
-    nothing = bool(re.fullmatch(r"\W*nothing\W*", answer, re.IGNORECASE))
-    text = "Nothing." if nothing else answer[:4000].replace("@", "@\u200b")
+    nothing, text = lessons.read_answer(answer)
     body = (f"{lib.NUMBERS_HEADING}\n\n{text}\n\n**Based on these numbers, all repos together**\n{numbers}"
             f"\n\n**The last ten jobs against the ten before**\n{since}")
     if problem := lessons.post(issue, body, label=not nothing):
