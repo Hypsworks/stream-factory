@@ -31,6 +31,16 @@ Instructions:
    the commit message rather than including it in the diff.
 6. Commit your changes with a message referencing #{{ISSUE_NUMBER}}.
 
+Nobody can approve a command while you work: one that is not allowed is
+refused, and so is a whole chain that contains one. Besides looking around
+(`git ls-files`, `grep`, `cat`), you may run: {{COMMANDS}}.
+Run them exactly like that, one at a time, from the folder you start in.
+Piping into `tail` is fine.
+- Change files only with Edit and Write, never with `sed -i`, `>`, `>>` or a
+  script. For many changes in one file, use several Edits.
+- Do not write helper scripts, in `/tmp` or anywhere else: you can't run them.
+  What you want to try out belongs in the project's tests.
+
 Do not push or open a pull request: the harness does both after its checks
 pass. You do not close the issue and you do not merge the PR. A separate Verifier
 will check your work independently. When done, stop — do not mark anything
