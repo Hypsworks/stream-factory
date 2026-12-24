@@ -1,16 +1,72 @@
 #!/bin/bash
-# factory on | off | status   (run as root)
+# factory on | off | status | update   (run as root)
 LOCK=/home/factory/factory/.harness/halt.lock
+HOME_DIR=/opt/test-harness
+
+turn_on() {
+  # After "off" it takes a moment to stop. Until then it can't be started again.
+  while [ -e "$LOCK" ] && systemctl is-active -q stream-factory; do sleep 1; done
+  systemctl is-active -q stream-factory || { rm -f "$LOCK"; systemctl reset-failed stream-factory 2>/dev/null; systemctl start stream-factory; sleep 2; }
+}
+
+use_service_files() {  # "install" makes new files, so this running script isn't changed under bash's feet
+  install -m 755 "$HOME_DIR/harness/service/factory" /usr/local/bin/factory &&
+  install -m 644 "$HOME_DIR/harness/service/stream-factory.service" /etc/systemd/system/stream-factory.service &&
+  systemctl daemon-reload
+}
+
+update() {
+  local new was_on=""
+  new=$(mktemp -d "$HOME_DIR/new.XXXXXX") || return 1
+  trap "rm -rf '$new'" EXIT
+  curl -fsSL https://github.com/Hypsworks/stream-factory/archive/refs/heads/main.tar.gz -o "$new/main.tar.gz" &&
+    tar xzf "$new/main.tar.gz" -C "$new" --strip-components=1 --no-same-owner &&
+    [ -f "$new/harness/scripts/run.py" ] && [ -f "$new/harness/service/factory" ] &&
+    cp -p "$HOME_DIR/harness/config.env" "$new/harness/" && cp -rp "$HOME_DIR/harness/repos" "$new/harness/" ||
+    { echo "Could not get the new version ready. Nothing was changed."; return 1; }
+
+  # The stop file ends a running agent at once, so wait for a moment between jobs.
+  pgrep -f 'run\.py --(round|job)' >/dev/null && echo "Waiting for the running job to finish..."
+  while pgrep -f 'run\.py --(round|job)' >/dev/null; do sleep 1; done
+  # With a stop file already there it is being turned off, and has to stay off.
+  if systemctl is-active -q stream-factory && [ ! -e "$LOCK" ]; then was_on=1; echo "updating" > "$LOCK"; fi
+  while systemctl is-active -q stream-factory; do sleep 1; done
+
+  rm -rf "$HOME_DIR/previous"
+  if ! mv "$HOME_DIR/harness" "$HOME_DIR/previous"; then
+    echo "Could not set the old version aside. Nothing was changed."
+    [ -z "$was_on" ] || turn_on
+    return 1
+  fi
+  mv "$new/harness" "$HOME_DIR/harness" && use_service_files
+  local installed=$?
+  if [ $installed = 0 ] && [ -z "$was_on" ]; then echo "Updated. It was off, so the new version has not been started yet."; return 0; fi
+  if [ $installed = 0 ]; then
+    turn_on
+    sleep 20  # long enough for a first look at every repo
+    if systemctl is-active -q stream-factory && [ ! -e "$LOCK" ]; then echo "Updated. The version before it is in $HOME_DIR/previous."; return 0; fi
+  fi
+
+  echo "The new version did not start: $(cat "$LOCK" 2>/dev/null || echo "see journalctl -u stream-factory"). Putting the previous one back."
+  systemctl stop stream-factory
+  rm -rf "$HOME_DIR/failed"
+  [ ! -e "$HOME_DIR/harness" ] || mv "$HOME_DIR/harness" "$HOME_DIR/failed"
+  mv "$HOME_DIR/previous" "$HOME_DIR/harness" && use_service_files
+  [ -z "$was_on" ] || turn_on
+  return 1
+}
+
+CODE=0
 case "$1" in
-  on) # After "off" it takes a moment to stop. Until then it can't be started again.
-    while [ -e "$LOCK" ] && systemctl is-active -q stream-factory; do sleep 1; done
-    systemctl is-active -q stream-factory || { rm -f "$LOCK"; systemctl reset-failed stream-factory 2>/dev/null; systemctl start stream-factory; sleep 2; } ;;
+  on) turn_on ;;
   off) systemctl is-active -q stream-factory && echo "turned off by hand" > "$LOCK" ;;
   status) ;;
-  *) echo "usage: factory on|off|status"; exit 2 ;;
+  update) update; CODE=$? ;;
+  *) echo "usage: factory on|off|status|update"; exit 2 ;;
 esac
 if [ -e "$LOCK" ] && systemctl is-active -q stream-factory; then echo "The factory is stopping."
 elif [ -e "$LOCK" ]; then echo "The factory is OFF: $(cat "$LOCK")"
 elif systemctl is-active -q stream-factory; then echo "The factory is ON."
 else echo "The factory is OFF."; fi
 [ "$1" != status ] || journalctl -u stream-factory -n 200 --no-pager -o cat | grep -vE '^(OK|--- .* ---|no ready issues|nothing to triage|=== triage ===|)$' | tail -15
+exit $CODE

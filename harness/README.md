@@ -66,7 +66,7 @@ anything else. After 40 minutes it gives up through `halt.lock`. On Linux and
 macOS a second run from the same folder is refused.
 
 ## Keep it running (Linux with systemd)
-`service/` has a systemd unit and a small `factory on|off|status` command. Check
+`service/` has a systemd unit and a small `factory on|off|status|update` command. Check
 the user and the paths in both, then as root:
 ```bash
 cp service/stream-factory.service /etc/systemd/system/ && cp service/factory /usr/local/bin/
@@ -80,6 +80,11 @@ It then picks up new issues by itself (see `scripts/triage.py`), and builds
 whatever gets the `state:ready` label. When a limit stops it, it
 stays off, also after a restart, until `factory on`. While it is on, `--job` is
 refused. One agent or test run may take 30 minutes at most.
+
+`factory update` installs the newest `main` of this repo. It waits for a running
+job, keeps `config.env` and `repos/`, and keeps the version before it in
+`/opt/test-harness/previous`. If the new version stops within 20 seconds, it puts
+the previous one back and says so. If the factory was off, it stays off.
 
 ## Several repos
 Make one settings file per repo, `repos/<name>.env`, next to `config.env`:
