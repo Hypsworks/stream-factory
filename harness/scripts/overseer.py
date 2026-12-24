@@ -11,6 +11,7 @@ import lib
 
 
 def _tail_log(n: int) -> list[dict]:
+    """The last n entries, or all of them for 0."""
     if not lib.LOG_FILE.exists():
         return []
     lines = lib.LOG_FILE.read_text(encoding="utf-8").splitlines()[-n:]
@@ -28,6 +29,8 @@ def _tail_log(n: int) -> list[dict]:
 
 def check_reject_rate(config: dict) -> tuple[bool, str]:
     window = lib.cfg_int(config, "REJECT_RATE_WINDOW")
+    if window <= 0:  # off, like the intervals
+        return True, ""
     recent = [
         e for e in _tail_log(500)
         if e.get("event") in ("verify_approve", "verify_awaiting_merge") or "verify_reject" in e.get("event", "")
@@ -46,13 +49,12 @@ def check_human_reopen() -> tuple[bool, str]:
     HALT_ON_HUMAN_REOPEN=true in config. Implemented here: any issue we
     auto-closed (verify_approve) that's open again means a human reopened
     it, which should halt the daemon for review."""
-    auto_closed_issues = {e["issue"] for e in _tail_log(500) if e.get("event") == "verify_approve"}
-    for issue in auto_closed_issues:
-        if issue == "-":
-            continue
-        result = lib.run(["gh", "issue", "view", issue, "--json", "state", "-q", ".state"])
-        if result.returncode == 0 and result.stdout.strip() == "OPEN":
-            return False, f"issue #{issue} was auto-closed but is now reopened"
+    auto_closed_issues = {e["issue"] for e in _tail_log(0) if e.get("event") == "verify_approve"} - {"-"}
+    if auto_closed_issues:
+        listed = lib.run(["gh", "issue", "list", "--state", "open", "--limit", "1000", "--json", "number", "-q", ".[].number"])
+        for issue in listed.stdout.split() if listed.returncode == 0 else []:
+            if issue in auto_closed_issues:
+                return False, f"issue #{issue} was auto-closed but is now reopened"
     return True, ""
 
 
