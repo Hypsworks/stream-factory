@@ -33,6 +33,12 @@ files after the tests. Exit code 1 sends the work back to the Builder, anything
 else but 0 stops for a person. PNGs it saves in `$SCREENSHOTS` are shown to the
 Verifier and posted on the pull request, from a `screenshots` branch.
 
+If it has a `prove` script, one that breaks the project on purpose to show that
+its check notices, it runs after the Verifier approves, in the same fresh copy.
+A failure doesn't send the work back, since the Builder may not be allowed to
+change those files. The report warns about it with the last lines of its output,
+and the work is never merged by itself.
+
 Agents run without your personal Claude settings: no plugins, no claude.ai
 connectors and no MCP servers. The target repo's own `CLAUDE.md` still applies.
 
