@@ -92,6 +92,15 @@ finished job over all repos gets one question, counted in the daily limit: what 
 help most? The answer goes on that job's issue with totals only, better or worse than the ten before, and
 `factory:lesson` unless it is "Nothing". A limit, `halt.lock` or a failed call skips that ten.
 
+`stats.py --reviews` shows whether the reviews are right, for all repos together and without any names: how many
+the reviewer rejected and approved, with and without a doubt from Jev, and how much approved work a person sent
+back later. It shows the same by the score of the strongest doubt (the lower, the stronger), how often Jev gave no
+answer, and the average cost of the reviewer's call. From 30 reviews with Jev on, it says what they point to:
+"approvals are often sent back" (one in five or more), else "doubts help" (at least half of the doubted reviews
+were rejected or sent back), else "doubts are mostly noise". It only reads; you decide what to change. A person
+sending work back is read from the job's log as a build after an approval, so older logs count too. A problem
+reported in a new issue is not counted.
+
 ## Numbers for a website
 Set both in `config.env` (without them nothing happens):
 ```bash
