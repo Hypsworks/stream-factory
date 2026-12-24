@@ -38,13 +38,20 @@ TEST_SENTENCE = re.compile(
     rf"^\W*(?:(?:and|also),?\s+)?(?:(?:(?:add|write|include|extend|update)\s+|there\s+(?:is|are)\s+)?{A_TEST}{NAMED}"
     rf"|(?:each|every|all|both|this|these|that|it)\b(?:\s+of\s+\w+)?\s+(?:is|are|has|have|gets?)\s+(?:also\s+)?"
     rf"(?:{A_TEST}{NAMED}|{TESTED}))", re.IGNORECASE)
-# The start of the part about a test, in a sentence that asks for something else too.
+# What a test is asked to do, as in "a test checks it".
+CHECKS = (r"(?=\s+(?:(?:also|still|then|now|each)\s+)?"
+          r"(?:(?:covers?|checks?|shows?|proves?|confirms?|asserts?|verify|verifies|makes? sure)|for)\b)")
+# The start of the part that asks for a test on top of something else. A "with a test that fails" can also
+# say which thing is meant, so without punctuation before it, only a bare request ending the sentence counts.
 TEST_PART = re.compile(
-    rf"(?<=[^\s,;])(?:\s*[,;(—–]\s*|\s+-\s+|\s+)(?:"
-    rf"(?:with|(?:and\s+)?(?:has|have|gets))\s+{A_TEST}{NAMED}"
-    rf"|(?:and|plus)\s+(?:an?\s+(?:new\s+)?test\b{NAMED}|{A_TEST}{DOES})"
+    rf"(?<=[^\s,;])(?:"
+    rf"(?:\s*[,;(—–]|\s+-(?=\s))\s*(?:"
+    rf"with\s+{A_TEST}{NAMED}"
+    rf"|(?:and|plus)\s+(?:{A_TEST}(?:{CHECKS}|(?=\s*(?:[.;)]|$)))|(?:has|have|gets)\s+{A_TEST}{NAMED})"
     rf"|(?:and\s+)?(?:(?:is|are)\s+)?{TESTED}"
-    rf"|(?<=[,;(—–] ){A_TEST}{DOES})", re.IGNORECASE)
+    rf"|(?<=[;(—–] ){A_TEST}{CHECKS})"
+    rf"|\s+(?:(?:(?:with|and\s+(?:has|have|gets))\s+{A_TEST}(?:\s+for\s+(?:that|it|this|them|both|each))?)"
+    rf"|and\s+(?:(?:is|are)\s+)?{TESTED})(?=\s*[.!?]?$))", re.IGNORECASE)
 
 
 def without_tests(sentence: str) -> str:
@@ -53,7 +60,13 @@ def without_tests(sentence: str) -> str:
         return ""
     while found := TEST_PART.search(sentence):
         rest = sentence[found.end():]
-        rest = rest[re.search(r"(?=[;)]|,\s+(?:and|but)\b|$)", rest).start():]
+        cut = re.search(r"(?=[;)]|,\s+(?:and|but)\b|$)", rest).start()
+        dropped, rest = rest[:cut], rest[cut:]
+        # A comma or dash further on may be where the sentence picks up again, so then nothing is cut.
+        # The comma in "the old, broken code" is not one of those.
+        dropped = re.sub(r"\b(?:a|an|the)\s+\w+,(?=\s+\w+\s+\w+[.!?]?$)", "", dropped)
+        if not found.group().lstrip().startswith("(") and re.search(r",|—|–|\s-\s", dropped):
+            break
         if found.group().lstrip().startswith("("):
             rest = rest.removeprefix(")")
         end = sentence[-1] if not rest and sentence[-1] in ".!?" else ""

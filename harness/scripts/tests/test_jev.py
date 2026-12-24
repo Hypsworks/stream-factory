@@ -60,6 +60,21 @@ class JevTest(unittest.TestCase):
             with self.subTest(line):
                 self.assertEqual(self.asked(line), [line])
 
+    def test_a_test_that_is_part_of_the_requirement_stays(self):
+        for line in ("A pull request with a test that fails is not merged.",
+                     "The gate blocks a change with tests that fail.",
+                     "A change with tests for the gate is high risk.",
+                     "A change that has tests is high risk.",
+                     "A line covered by a test is skipped.",
+                     "A change with code and a test that fails is merged.",
+                     "A pull request, with a test that fails, is not merged.",
+                     "Each row, with a test for each, shows the name.",
+                     "Each row — with a test for each — shows the name.",
+                     "When it starts, a test is sent to the overlay.",
+                     "If it fails, tests are run again."):
+            with self.subTest(line):
+                self.assertEqual(self.asked(line), [line])
+
     def test_dots_that_end_no_sentence(self):
         for line in ("Use a colour, e.g. Blue, i.e. Not red.", "It reads config.env and README.md on version 1.16.0 or newer.",
                      "It is faster vs. The old one, approx. 2 times.", "It shows No. 5 first."):
