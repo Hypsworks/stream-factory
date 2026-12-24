@@ -76,6 +76,15 @@ It is one call per job, counted in the daily limit, and none for a job that went
 right. A failure is only logged and not retried. No question is asked while the
 daily limit, a usage limit or `halt.lock` is in the way.
 
+## The numbers across jobs
+`python3 /path/to/harness/scripts/stats.py`, in the folder you start `run.py` in, prints from the logs, per repo
+and in total: finished jobs (approved or stopped), how many were right the first time, send-backs by the reviewer,
+a person or a safety check (gate, tests, `npm run check`), cost and working minutes per job, hours waited for a
+person, and the same per fingerprint of the factory's scripts and prompts ("before" for older jobs). Each tenth
+finished job over all repos gets one question, counted in the daily limit: what one change to the factory would
+help most? The answer goes on that job's issue with totals only, better or worse than the ten before, and
+`factory:lesson` unless it is "Nothing". A limit, `halt.lock` or a failed call skips that ten.
+
 ## Work in order
 Put a line like `After: #7, #12` in an issue and it waits until those are closed.
 The rest of the queue carries on, oldest first.

@@ -74,12 +74,18 @@ def _ask(issue: str, config: dict, events: list[dict]) -> None:
     text = "Nothing." if nothing else answer[:4000].replace("@", "@\u200b")  # no one gets mentioned
     if repeats and not nothing:
         text += f"\n\nThis came up before: {', '.join(repeats)}."
-    posted = lib.run(["gh", "issue", "comment", issue, "--body", f"{lib.LESSON_HEADING}\n\n{text}"])
-    if posted.returncode == 0 and not nothing:  # the label is for what a person should decide about
+    problem = post(issue, f"{lib.LESSON_HEADING}\n\n{text}", label=not nothing)
+    if problem:
+        lib.log_event("lesson_failed", issue, {"detail": problem[-2000:]})
+
+
+def post(issue: str, body: str, label: bool) -> str:
+    """Comments on the issue. The label is for what a person should decide about. Returns what went wrong, or ""."""
+    posted = lib.run(["gh", "issue", "comment", issue, "--body", body])
+    if posted.returncode == 0 and label:
         lib.run(["gh", "label", "create", LABEL])  # fails harmlessly when it already exists
         posted = lib.run(["gh", "issue", "edit", issue, "--add-label", LABEL])
-    if posted.returncode != 0:
-        lib.log_event("lesson_failed", issue, {"detail": (posted.stderr or "")[-2000:]})
+    return "" if posted.returncode == 0 else posted.stderr or "gh failed"
 
 
 def learn(issue: str, config: dict) -> None:
