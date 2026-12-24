@@ -12,6 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+import jev  # noqa: E402
 import lib  # noqa: E402
 import triage  # noqa: E402
 
@@ -39,7 +40,7 @@ class TriageTest(unittest.TestCase):
              mock.patch.object(lib, "load_config", return_value={"TYPESAFE_API_KEY": key} if key else {}), \
              mock.patch.object(lib, "log_event") as log, \
              mock.patch.object(lib, "is_halted", return_value=False), \
-             mock.patch.object(triage.urllib.request, "urlopen", side_effect=replies) as sent:
+             mock.patch.object(jev.urllib.request, "urlopen", side_effect=replies) as sent:
             code = triage.main()
         claude.assert_not_called()
         edits = [c.args[0][3:] for c in run.call_args_list if c.args[0][2] == "edit"]

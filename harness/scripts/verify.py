@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 import gate
+import jev
 import lib
 from build import render
 
@@ -97,6 +98,21 @@ def approved(output: str) -> bool:
     return re.findall(r"^[`*]*VERDICT: (APPROVE|REJECT)\b", output, re.MULTILINE) == ["APPROVE"]
 
 
+def ask_jev(issue, base: str, branch: str, issue_text: str, key: str) -> dict[str, float] | None:
+    """Requirements Jev doubts are met, or None when it gave no answer. A doubt is a
+    hint for the reviewer, not a verdict: Jev misses mistakes and can be wrong."""
+    names = lib.run(["git", "diff", "--name-only", base, branch]).stdout.splitlines()
+    code = [name for name in names if not lib.is_test_file(name)]
+    change = lib.run(["git", "diff", base, branch, "--", *code]).stdout if code else ""
+    try:
+        doubts = jev.unmet(issue_text, change, key)
+    except (OSError, ValueError, KeyError, TypeError) as error:  # no answer is never a "yes"
+        lib.log_event("jev_infra_failure", issue, {"detail": repr(error)[-2000:]})
+        return None
+    lib.log_event("jev_review", issue, {"model": jev.MODEL, "doubts": doubts})
+    return doubts
+
+
 def outside_checks(pr: str) -> tuple[list[str], list[str]]:
     """Checks other services run on the pull request, such as a Cloudflare test
     build: links to the ones that failed, and to the ones still running after two minutes."""
@@ -122,7 +138,7 @@ def outside_checks(pr: str) -> tuple[list[str], list[str]]:
     return failed, running
 
 
-def report(issue, base: str, branch: str, checked: bool, failed: list[str], running: list[str]) -> str:
+def report(issue, base: str, branch: str, checked: bool, doubts: dict[str, float] | None, failed: list[str], running: list[str]) -> str:
     """What was done and why (the Builder's words), what was checked, and what it took (from the log)."""
     events = lib.issue_events(issue)
     calls = [e for e in events if e.get("event") == "claude_call"]
@@ -133,6 +149,12 @@ def report(issue, base: str, branch: str, checked: bool, failed: list[str], runn
     if checked:
         lines.append("- The project's own check (`npm run check`) passes.")
     lines.append("- A second agent, which only sees the result, approved it.")
+    if doubts is None:
+        lines.append("- Jev did not answer, so its check was skipped.")
+    elif not doubts:
+        lines.append("- Jev found every requirement met in the code.")
+    else:
+        lines += [f"- ⚠️ **Jev doubts this one, the reviewer does not:** {point}" for point in doubts]
     lines += [f"- ⚠️ **Failed outside the factory: {link}.** Look at it before merging." for link in failed]
     lines += [f"- Still running: {link}." for link in running]
     lines += ["", "### Changed files"]
@@ -247,7 +269,7 @@ def main() -> int:
         os.symlink(Path("node_modules").resolve(), Path(workdir) / "node_modules", target_is_directory=True)
     os.chdir(workdir)
     tests_passed, test_output, verdict, issue_text, checked = False, "", None, "", False
-    check_code, check_output, pictures = 0, "", {}
+    check_code, check_output, pictures, doubts = 0, "", {}, None
     try:
         gate_passed, gate_reason = gate.check_gate(issue, branch, base, config)
         if gate_passed:
@@ -264,6 +286,7 @@ def main() -> int:
             issue_text = lib.run(
                 ["gh", "issue", "view", str(issue), "--json", "title,body", "-q", '.title + "\\n\\n" + .body']
             ).stdout
+            doubts = ask_jev(issue, base, branch, issue_text, config.get("TYPESAFE_API_KEY", ""))
             values = {
                 "ISSUE_NUMBER": str(issue),
                 "BRANCH_NAME": branch,
@@ -272,6 +295,7 @@ def main() -> int:
                 "TEST_OUTPUT": test_output,
                 "PRE_FIX_TEST_OUTPUT": pre_fix_output,
                 "GATE_RESULT": "PASS",
+                "DOUBTS": "\n".join(f"- {point}" for point in doubts or []) or "none",
                 "SCREENSHOTS": ", ".join(f"{SCREENSHOT_DIR}/{name}" for name in pictures) or "none",
             }
             template = PROMPTS_DIR.joinpath("verifier.md").read_text(encoding="utf-8")
@@ -328,7 +352,7 @@ def main() -> int:
         lib.run(["gh", "pr", "comment", pr, "--body", "Auto-verified by the Verifier agent."])
     publish_pictures(pr, issue, tested_sha, pictures)
     failed, running = outside_checks(pr)
-    done = report(issue, base, branch, checked, failed, running)
+    done = report(issue, base, branch, checked, doubts, failed, running)
     lib.run(["gh", "pr", "edit", pr, "--body", f"Closes #{issue}.\n\n{done}"])
     link = pr if pr.startswith("http") else f"#{pr}"
 
@@ -346,6 +370,8 @@ def main() -> int:
 
     if failed or running:
         return stop(issue, "a check outside the factory did not pass, so it was not merged", "\n".join(failed + running))
+    if doubts:
+        return stop(issue, "Jev and the reviewer disagree on whether it does what was asked, so it was not merged", "\n".join(doubts))
     merged = lib.run(["gh", "pr", "merge", branch, "--squash", "--delete-branch", "--match-head-commit", tested_sha])
     if merged.returncode != 0:
         return stop(issue, "gh pr merge failed", (merged.stderr or merged.stdout or "").strip())
