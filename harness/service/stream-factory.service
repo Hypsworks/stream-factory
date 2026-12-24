@@ -2,6 +2,9 @@
 Description=Stream Factory
 Wants=network-online.target
 After=network-online.target
+# After three crashes in ten minutes it stays off.
+StartLimitIntervalSec=600
+StartLimitBurst=3
 
 [Service]
 User=factory
@@ -12,6 +15,8 @@ ExecStart=/usr/bin/python3 /opt/test-harness/harness/scripts/run.py
 Restart=on-failure
 RestartPreventExitStatus=1
 RestartSec=60
+# Runs however it ended, so every stop is reported (needs DISCORD_WEBHOOK).
+ExecStopPost=-/usr/bin/python3 /opt/test-harness/harness/scripts/stopped.py
 
 [Install]
 WantedBy=multi-user.target

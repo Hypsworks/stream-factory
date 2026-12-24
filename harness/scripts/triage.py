@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Sorts new issues by risk with Jev, a model that only answers typed questions.
-The code below decides what the answers mean: a low-risk issue filed by someone
-who works on the repo starts by itself, anything else waits for a person to add
-state:ready. Usage: triage.py"""
+The code below decides what the answers mean. An issue filed by someone who works
+on the repo starts by itself, unless a person has to prepare something first or
+nobody looks at the result before it is merged. Anything else waits for a person
+to add state:ready. Usage: triage.py"""
 from __future__ import annotations
 
 import json
@@ -12,7 +13,7 @@ from pathlib import Path
 import jev
 import lib
 
-# One plain yes/no question each. A yes means a person should look first.
+# One plain yes/no question each.
 RISKS = {
     "database": "Does `request` ask for something that needs a new or changed database table or column?",
     "sign_in": "Does `request` ask to change how people log in or what they are allowed to do?",
@@ -24,6 +25,9 @@ RISKS = {
     "agent_freedom": "Is the goal of `request` to give an automated coding agent more freedom than it has now?",
     "skips_check": "Is the goal of `request` to remove, skip or loosen an automated check or a review?",
 }
+# These wait: a person makes the database, password or hosting change, and decides about
+# the factory's own rules. The others only need a close look, which merging already asks for.
+WAIT = {"database", "secrets", "hosting", "agent_freedom", "skips_check"}
 # shortcut: anything but a clear no counts as a risk; tune on real requests once there are some
 CLEAR_NO = 0.3
 
@@ -67,7 +71,8 @@ def main() -> int:
         print("nothing to triage")
         return 0
 
-    key = lib.load_config(Path(__file__).parent.parent / "config.env").get("TYPESAFE_API_KEY", "")
+    config = lib.load_config(Path(__file__).parent.parent / "config.env")
+    key = config.get("TYPESAFE_API_KEY", "")
     failed = False
     for issue in waiting:
         number = str(issue["number"])
@@ -80,8 +85,9 @@ def main() -> int:
             continue
         risks = [name for name, likely in answers.items() if not likely < CLEAR_NO]
         reasons = ", ".join(risks).replace("_", " ")
-        start = not risks and starts_by_itself(issue)
-        label = f"risk:{'high' if risks else 'low'},state:{'ready' if start else 'triage'}"
+        hold = bool(risks) if lib.auto_merge(config) else not WAIT.isdisjoint(risks)
+        start = not hold and starts_by_itself(issue)
+        label = f"risk:{'high' if hold else 'medium' if risks else 'low'},state:{'ready' if start else 'triage'}"
         edited = lib.run(["gh", "issue", "edit", number, "--add-label", label,
                           *(["--remove-label", "state:triage"] if start else [])])
         if edited.returncode != 0:
@@ -91,6 +97,7 @@ def main() -> int:
             continue
         if risks and starts_by_itself(issue):
             lib.run(["gh", "issue", "comment", number, "--body",
+                     f"Started by itself. Look closely at this before merging: {reasons}." if start else
                      f"Not started by itself, because it may involve: {reasons}. To start it anyway, add the `state:ready` label."])
         lib.log_event("triage_complete", number, {"model": jev.MODEL, "label": label, "answers": answers})
         print(f"issue {number}: {label} {reasons}")
