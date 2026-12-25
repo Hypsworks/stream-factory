@@ -263,7 +263,7 @@ class UndoTest(unittest.TestCase):
         self.git("push", "-q", "origin", "main")
         self.target = {"cwd": self.clone, "env": env}
         self.issue = {**issue(7, "x"), "state": "CLOSED", "labels": [], "comments": []}
-        self.undos, self.bodies = [], []
+        self.undos, self.merges, self.bodies = [], [self.listed(8, "MERGED")], []
         patcher = mock.patch.object(page, "gh", self.gh)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -318,11 +318,17 @@ class UndoTest(unittest.TestCase):
         if args[:2] == ("pr", "view"):
             return json.dumps(self.pull)
         if args[:2] == ("pr", "list"):
-            return json.dumps(self.undos if "undo/pr-8" in args else [{"number": 8}])
+            # Like the real one: by branch name only, newest first, 30 unless asked for more, only the fields asked for.
+            option = dict(zip(args[2::2], args[3::2]))
+            found = {"undo/pr-8": self.undos, "auto/issue-7": self.merges}[option["--head"]]
+            return json.dumps([{key: pull[key] for key in option["--json"].split(",")} for pull in found[:int(option.get("--limit", 30))]])
         self.assertEqual(args[:6], ("pr", "create", "--head", "undo/pr-8", "--base", "main"))
         self.bodies.append(said)
-        self.undos.append({"url": "https://github.com/me/site/pull/9", "state": "OPEN"})
+        self.undos.insert(0, self.listed(9, "OPEN"))
         return ""
+
+    def listed(self, number: int, state: str, fork: bool = False) -> dict:
+        return {"number": number, "url": f"https://github.com/me/site/pull/{number}", "state": state, "isCrossRepository": fork}
 
     def press(self, **form):
         page.act(self.target, "7", {"action": "undo", "seen": "CLOSED ", "pull": "8", "sure": "yes", **form})
@@ -397,6 +403,41 @@ class UndoTest(unittest.TestCase):
         shown = page.issue_page("site", "7", self.target)
         self.assertIn('href="https://github.com/me/site/pull/9"', shown)
         self.assertNotIn("Undo this change</button>", shown)
+
+    def test_a_fork_with_the_name_of_the_undo_branch_is_not_the_undo(self):
+        self.merged("squash")
+        self.undos = [self.listed(66, "OPEN", fork=True), self.listed(65, "MERGED", fork=True)]
+        shown = page.issue_page("site", "7", self.target)
+        self.assertIn("Undo this change</button>", shown)
+        self.assertNotIn("/pull/66", shown)
+        self.press()
+        self.assertEqual(len(self.bodies), 1)
+        self.undos = [*(self.listed(100 + n, "OPEN", fork=True) for n in range(40)), *self.undos]
+        self.assertIn('href="https://github.com/me/site/pull/9"', page.issue_page("site", "7", self.target))
+        self.press()
+        self.assertEqual(len(self.bodies), 1)
+
+    def test_a_merged_fork_with_the_name_of_the_issues_branch_is_not_its_change(self):
+        self.merged("squash")
+        self.merges.insert(0, self.listed(66, "MERGED", fork=True))
+        self.assertIn('name="pull" value="8"', page.issue_page("site", "7", self.target))
+        with self.assertRaises(page.Refused):
+            self.press(pull="66")
+        self.press()
+        self.assertIn("/pull/8", self.bodies[0])
+        self.merges.pop()
+        self.undos = []
+        self.assertNotIn("Undo this change", page.issue_page("site", "7", self.target))
+
+    def test_an_undo_closed_without_merging_can_be_made_again(self):
+        self.merged("squash")
+        self.press()
+        self.undos = [self.listed(9, "CLOSED")]
+        self.commit({"later.txt": "kept\n"})
+        self.git("push", "-q", "origin", "main")
+        self.press()
+        self.assertEqual(len(self.bodies), 2)
+        self.assertEqual(self.there("ls-tree", "-r", "--name-only", "undo/pr-8").split(), ["later.txt", "page.txt"])
 
     def test_refused_without_the_tick_or_after_a_change(self):
         self.merged("squash")

@@ -322,16 +322,22 @@ CHANGED = "The issue changed since you opened the page, so nothing was done. Ope
 DATABASE = re.compile(r"(^|/)(migrations?|db|database|prisma|drizzle)/|\.(sql|prisma)$|schema", re.IGNORECASE)
 
 
+def pulls_from(target: dict, branch: str, state: str) -> list[dict]:
+    """Pull requests from this branch of the repo itself. A fork can name its branch anything, so those are
+    never the factory's. The limit is high so that many of them can't push the real one off the list."""
+    listed = json.loads(gh(target, "pr", "list", "--head", branch, "--state", state, "--limit", "1000",
+                           "--json", "number,url,state,isCrossRepository"))
+    return [pull for pull in listed if not pull["isCrossRepository"]]
+
+
 def merged_pull(target: dict, number: str) -> int:
     """The newest merged pull request of this issue, or 0."""
-    listed = json.loads(gh(target, "pr", "list", "--head", f"auto/issue-{number}", "--state", "merged", "--json", "number"))
-    return max((pull["number"] for pull in listed), default=0)
+    return max((pull["number"] for pull in pulls_from(target, f"auto/issue-{number}", "merged")), default=0)
 
 
 def undo_of(target: dict, pull: int) -> str:
     """Where the pull request that undoes this one is, or "". One closed without merging doesn't count."""
-    listed = json.loads(gh(target, "pr", "list", "--head", f"undo/pr-{pull}", "--state", "all", "--json", "url,state"))
-    return next((other["url"] for other in listed if other["state"] != "CLOSED"), "")
+    return next((other["url"] for other in pulls_from(target, f"undo/pr-{pull}", "all") if other["state"] != "CLOSED"), "")
 
 
 def git(target: dict, folder: str | Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
