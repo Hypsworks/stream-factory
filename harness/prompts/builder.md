@@ -12,7 +12,14 @@ Verifier, or sent back by a person, for these reasons — do not repeat these mi
 If you remember an earlier attempt, uncommitted edits from it are gone, so
 re-read files before changing them. If your earlier approach was the reason
 for the rejection, try a different one.
-{{/PRIOR_FEEDBACK}}
+{{/PRIOR_FEEDBACK}}{{#COMBINED}}
+The newest main is now merged into your branch, so you can see the problem here.
+{{/COMBINED}}{{#CONFLICTS}}
+The newest main is being merged into your branch, and these files are in
+conflict: {{CONFLICTS}}
+Solve this first, keeping what both sides meant to do, then `git add` the files
+(or `git rm` them) and `git commit`.
+{{/CONFLICTS}}
 
 Instructions:
 1. Implement a fix/feature that resolves the issue.

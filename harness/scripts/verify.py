@@ -22,6 +22,8 @@ from lib import npm_scripts
 
 PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
 SCREENSHOT_DIR = ".harness-screenshots"
+TESTS, CHECK, PROVE = "the tests", "`npm run check`", "`npm run prove`"
+NO_FETCH = "main could not be fetched from GitHub"
 
 
 def _shallow_glob(pattern: str, max_depth: int = 4):
@@ -111,6 +113,63 @@ def run_prove() -> str | None:
     return "\n".join(output.splitlines()[-20:])[-1500:] or "(it printed nothing)"
 
 
+def newest_main() -> tuple[str, str]:
+    """The commit main is at on GitHub, or "" and why it can't be fetched."""
+    fetched = lib.run(["git", "fetch", "origin", "main"])
+    if fetched.returncode != 0:
+        return "", (fetched.stderr or fetched.stdout or "git fetch failed").strip()
+    return lib.run(["git", "rev-parse", "FETCH_HEAD"]).stdout.strip(), ""
+
+
+def switch_to(commit: str) -> None:
+    """Put the review's temporary copy on this commit, without moving any branch."""
+    switched = lib.run(["git", "checkout", "-q", "-f", "--detach", commit])
+    if switched.returncode != 0:  # testing whatever is there instead would prove nothing
+        raise RuntimeError(f"can't check out {commit}: {switched.stderr}")
+    lib.run(["git", "clean", "-fdq", "-e", "node_modules"])
+
+
+def run_checks(names: list[str], changed: list[str]) -> tuple[str, int, str]:
+    """The first of these that does not pass here: (name, exit code, output), else ("", 0, "")."""
+    for name in names:
+        if name == TESTS:
+            passed, output = run_test_cmd(detect_test_cmd())
+            code = 0 if passed else 1
+        elif name == CHECK:
+            code, output, _ = run_repo_check(changed)
+        else:
+            output = run_prove() or ""
+            code = 1 if output else 0
+        if code:
+            return name, code, output
+    return "", 0, ""
+
+
+def test_together(branch_sha: str, main_sha: str, changed: list[str], prove: bool) -> tuple[str, str, str]:
+    """Combine the branch with the newest main, only to test it: nothing is committed or pushed.
+    Returns ("", "", "") when fine, else ("reject" or "stop", why, output)."""
+    newest = f"{lib.TOGETHER} (`{main_sha[:7]}`)"
+    switch_to(branch_sha)
+    merged = lib.run(["git", "merge", "--no-commit", "--no-ff", main_sha])
+    if merged.returncode != 0:
+        conflicts = lib.run(["git", "diff", "--name-only", "--diff-filter=U"]).stdout.splitlines()
+        if not conflicts:
+            return "stop", "main could not be combined with the branch", merged.stderr or merged.stdout
+        return "reject", f"{newest}, these files are in conflict: {', '.join(conflicts)}", ""
+    name, code, output = run_checks([TESTS, CHECK, PROVE] if prove else [TESTS, CHECK], changed)
+    if not name:
+        return "", "", ""
+    if code != 1:
+        return "stop", f"{name} could not run {newest}", output
+    switch_to(main_sha)
+    existing = [f for f in changed if Path(f).is_file()]  # the job's new files are not on main
+    # Without any tests on main (this job adds the first), main is not what is broken.
+    alone = "" if name == TESTS and detect_test_cmd() is None else run_checks([name], existing)
+    if alone and alone[0]:
+        return "stop", f"main (`{main_sha[:7]}`) fails {name} by itself, so this is not the job's fault", alone[2]
+    return "reject", f"{newest}, {name} failed, though the branch by itself passed", output
+
+
 def publish_pictures(pr: str, issue, sha: str, pictures: dict[str, bytes]) -> None:
     """Show the pictures on the pull request. gh can't attach images to a comment,
     so they go on a "screenshots" branch. Never blocks a merge."""
@@ -188,14 +247,14 @@ def outside_checks(pr: str) -> tuple[list[str], list[str]]:
     return failed, running
 
 
-def report(issue, base: str, branch: str, checked: bool, doubts: dict[str, float] | None, about_tests: list[str], proved: str | None, failed: list[str], running: list[str]) -> str:
+def report(issue, base: str, branch: str, checked: bool, doubts: dict[str, float] | None, about_tests: list[str], proved: str | None, failed: list[str], running: list[str], tested: str) -> str:
     """What was done and why (the Builder's words), what was checked, and what it took (from the log)."""
     events = lib.issue_events(issue)
     calls = [e for e in events if e.get("event") == "claude_call"]
     told = [e["report"] for e in events if e.get("event") == "build_complete" and e.get("report")]
     if not told:
         told = [lib.run(["git", "log", "--reverse", "--format=%B", f"{base}..{branch}"]).stdout.strip()]
-    lines = [told[-1], "", "### Checked", "- The tests pass."]
+    lines = [told[-1], "", "### Checked", "- The tests pass.", tested]
     if checked:
         lines.append("- The project's own check (`npm run check`) passes.")
     lines.append("- A second agent, which only sees the result, approved it.")
@@ -313,8 +372,11 @@ def main() -> int:
     issue, branch = sys.argv[1], sys.argv[2]
     config = lib.load_config(Path(__file__).parent.parent / "config.env")
 
-    # Compare with where the branch started, so newer work on main isn't counted as part of it.
-    base = lib.run(["git", "merge-base", "main", branch]).stdout.strip() or "main"
+    main_sha, problem = newest_main()
+    if problem:
+        return stop(issue, NO_FETCH, problem)
+    # Compare with the last of main the branch has, so newer work there isn't counted as part of it.
+    base = lib.run(["git", "merge-base", main_sha, branch]).stdout.strip() or main_sha
     # The merge below is refused unless GitHub has exactly the commit tested here.
     tested_sha = lib.run(["git", "rev-parse", branch]).stdout.strip()
 
@@ -331,6 +393,7 @@ def main() -> int:
     tests_passed, test_output, verdict, issue_text, checked = False, "", None, "", False
     check_code, check_output, pictures, doubts, proved = 0, "", {}, None, None
     about_tests: list[str] = []
+    together, moved = ("", "", ""), False
     try:
         gate_passed, gate_reason = gate.check_gate(issue, branch, base, config)
         if gate_passed:
@@ -369,6 +432,17 @@ def main() -> int:
                 proved = run_prove()
                 if proved:
                     lib.log_event("prove_failed", issue, {"detail": proved})
+                # Fetched again: the review takes a while.
+                main_sha, problem = newest_main()
+                if problem:
+                    together = ("stop", NO_FETCH, problem)
+                elif lib.run(["git", "merge-base", "--is-ancestor", main_sha, tested_sha]).returncode != 0:
+                    moved = True
+                    # A prove that already failed on the branch is only warned about.
+                    try:
+                        together = test_together(tested_sha, main_sha, changed, not proved)
+                    except RuntimeError as error:
+                        together = ("stop", "the combined version could not be tested", str(error))
     finally:
         os.chdir(old_cwd)
         removed = lib.run(["git", "worktree", "remove", workdir, "--force"])
@@ -405,6 +479,14 @@ def main() -> int:
         found = re.search(r"^REASON:.*", verdict.stdout, re.MULTILINE | re.DOTALL)
         return reject(issue, config, found.group(0).strip() if found else "REASON: unspecified")
 
+    action, why, output = together
+    if action == "stop":
+        return stop(issue, why, output.strip())
+    if action == "reject":
+        return reject(issue, config, f"REASON: {why}" + (f":\n{output[-2000:]}" if output else ""))
+    tested = (f"- Combined with the newest main (`{main_sha[:7]}`), it merges cleanly and still passes." if moved
+              else f"- Tested with the newest main (`{main_sha[:7]}`), which the branch already had.")
+
     pr = lib.run(
         ["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number", "-q", ".[0].number"]
     ).stdout.strip()
@@ -418,7 +500,7 @@ def main() -> int:
         lib.run(["gh", "pr", "comment", pr, "--body", "Auto-verified by the Verifier agent."])
     publish_pictures(pr, issue, tested_sha, pictures)
     failed, running = outside_checks(pr)
-    done = report(issue, base, branch, checked, doubts, about_tests, proved, failed, running)
+    done = report(issue, base, branch, checked, doubts, about_tests, proved, failed, running, tested)
     lib.run(["gh", "pr", "edit", pr, "--body", f"Closes #{issue}.\n\n{done}"])
     link = pr if pr.startswith("http") else f"#{pr}"
 

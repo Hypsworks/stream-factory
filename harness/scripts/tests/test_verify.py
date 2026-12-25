@@ -413,6 +413,7 @@ class WorktreeAddFailureTest(unittest.TestCase):
         _git(self.repo_dir, "add", ".")
         _git(self.repo_dir, "commit", "-q", "-m", "base")
         _git(self.repo_dir, "branch", "-M", "main")
+        _git(self.repo_dir, "remote", "add", "origin", ".")
 
         # Mirror build.py's old (buggy) behavior: leave the issue branch
         # checked out right here in the primary working tree.
@@ -457,6 +458,7 @@ class _MainPipelineTestBase(unittest.TestCase):
         _git(self.repo_dir, "add", ".")
         _git(self.repo_dir, "commit", "-q", "-m", "base")
         _git(self.repo_dir, "branch", "-M", "main")
+        _git(self.repo_dir, "remote", "add", "origin", ".")  # its own "GitHub"
 
         _git(self.repo_dir, "checkout", "-q", "-b", self.branch)
         (self.repo_dir / "file.txt").write_text("fixed\n", encoding="utf-8")
@@ -1015,6 +1017,100 @@ class MainRejectMaxRetriesTest(_MainPipelineTestBase):
             self._gh_call("gh", "issue", "edit", self.issue, "--add-label", "state:ready")
         )
         self.assertIsNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", "retry:3"))
+
+
+class NewestMainTest(_MainPipelineTestBase):
+    """The work is tested together with what was merged since it started (#139)."""
+
+    verdict_text = "VERDICT: APPROVE\n"
+    existing_pr_num = "5"
+    retry_label = ""
+    broken = staticmethod(lambda files: False)  # which combinations of files fail the tests
+
+    def setUp(self):
+        super().setUp()
+        self.tested = []
+
+    def move_main(self, name="other.txt"):
+        (self.repo_dir / name).write_text("from main\n", encoding="utf-8")
+        _git(self.repo_dir, "add", ".")
+        _git(self.repo_dir, "commit", "-q", "-m", "someone else's work")
+
+    def _fake_run(self, cmd, **kwargs):
+        if cmd == ["fake-tests"]:
+            files = {f.name: f.read_text(encoding="utf-8") for f in Path(".").glob("*.txt")}
+            self.tested.append(files)
+            return SimpleNamespace(returncode=int(self.broken(files)), stdout="assert exploded", stderr="")
+        return super()._fake_run(cmd, **kwargs)
+
+    def finish(self):
+        refs = _git(self.repo_dir, "rev-parse", "main", self.branch).stdout
+        code = self._run_main()
+        self.assertEqual(_git(self.repo_dir, "rev-parse", "main", self.branch).stdout, refs)
+        return code, "\n".join(c[-1] for c in self.gh_calls if c[:3] == ["gh", "issue", "comment"])
+
+    def assert_label(self, label):
+        self.assertIsNotNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", label))
+        self.assertIsNone(self._gh_call("gh", "pr", "merge"))
+
+    def main_sha(self):
+        return _git(self.repo_dir, "rev-parse", "--short=7", "main").stdout.strip()
+
+    def test_main_not_moved_runs_nothing_extra(self):
+        code, said = self.finish()
+        self.assertEqual((code, len(self.tested)), (0, 1))
+        self.assertIn(f"newest main (`{self.main_sha()}`), which the branch already had", said)
+
+    def test_main_moved_and_fine(self):
+        self.move_main()
+        code, said = self.finish()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.tested[-1], {"file.txt": "fixed\n", "other.txt": "from main\n"})
+        self.assertIn(f"Combined with the newest main (`{self.main_sha()}`)", said)
+        self.assertIn("`file.txt` (+1 −1)", said)
+        self.assertNotIn("`other.txt`", said)
+
+    def test_conflict_goes_back_to_the_builder(self):
+        self.move_main("file.txt")
+        code, said = self.finish()
+        self.assertEqual(code, 1)
+        self.assertIn(f"REASON: {lib.TOGETHER} (`{self.main_sha()}`), these files are in conflict: file.txt", said)
+        self.assert_label("retry:1")
+
+    def test_failure_only_when_combined_goes_back_to_the_builder(self):
+        self.move_main()
+        self.broken = lambda files: "other.txt" in files and files["file.txt"] == "fixed\n"
+        code, said = self.finish()
+        self.assertEqual(code, 1)
+        self.assertIn(f"REASON: {lib.TOGETHER}", said)
+        self.assertIn("assert exploded", said)
+        self.assert_label("retry:1")
+
+    def test_main_broken_by_itself_asks_a_person_without_using_a_try(self):
+        self.move_main()
+        self.broken = lambda files: "other.txt" in files
+        code, said = self.finish()
+        self.assertEqual(code, 1)
+        self.assertIn("by itself, so this is not the job's fault", said)
+        self.assert_label("state:needs-human")
+        self.assertIsNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", "retry:1"))
+
+    def test_prove_failing_only_when_combined_is_a_rejection(self):
+        self.move_main()
+        with mock.patch.object(verify, "run_prove", side_effect=["", "not noticed", ""]):
+            code, said = self.finish()
+        self.assertEqual(code, 1)
+        self.assertIn("`npm run prove` failed, though", said)
+        self.assert_label("retry:1")
+
+    def test_failed_fetch_is_never_a_pass(self):
+        for fetches in ([("", "offline")], [(self.main_sha(), ""), ("", "offline")]):
+            with self.subTest(fetches=len(fetches)), mock.patch.object(verify, "newest_main", side_effect=fetches):
+                self.gh_calls = []
+                code, said = self.finish()
+                self.assertEqual(code, 1)
+                self.assertIn(verify.NO_FETCH, said)
+                self.assert_label("state:needs-human")
 
 
 if __name__ == "__main__":

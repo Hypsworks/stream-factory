@@ -394,7 +394,9 @@ FIRST = "queue:first"  # label: before the older ones in its repo
 # How lessons.py starts its comment. build.py must not take it for a person's words.
 LESSON_HEADING = "### What the factory could learn"
 NUMBERS_HEADING = "### What the factory's numbers say"  # stats.py, after every ten jobs
-_STATES = ["triage", "needs-approval", "ready", "in-progress", "in-review", "awaiting-merge", "needs-human"]
+# In a rejection by verify.py: build.py then combines the branch with main before the Builder starts.
+TOGETHER = "together with the newest main"
+_STATES = ["triage","needs-approval", "ready", "in-progress", "in-review", "awaiting-merge", "needs-human"]
 
 
 def set_state_label(issue, new_state: str) -> None:

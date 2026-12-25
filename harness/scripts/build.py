@@ -98,9 +98,17 @@ def get_sent_back_feedback(issue) -> str:
     return "\n".join(ours[handed[-1] + 1:]) or unsaid
 
 
+def sent_back_over_main(issue) -> bool:
+    """Whether the latest review result was about the branch combined with main."""
+    results = [e for e in lib.issue_events(issue) if str(e.get("event")).startswith("verify_")]
+    return bool(results) and lib.TOGETHER in results[-1].get("reason", "")
+
+
 def _back_to_main(issue) -> None:
     # verify.py's `git worktree add` refuses a branch that is checked out here.
     # Half-finished edits are stashed so they can't leak into the next issue.
+    if lib.run(["git", "rev-parse", "--verify", "--quiet", "MERGE_HEAD"]).returncode == 0:
+        lib.run(["git", "reset", "-q"])  # git can't stash or switch away from unsolved conflicts
     if lib.run(["git", "status", "--porcelain"]).stdout.strip():
         lib.run(["git", "stash", "push", "-u", "-m", f"harness: leftovers from issue {issue}"])
     lib.run(["git", "checkout", "main"])
@@ -150,6 +158,19 @@ def main() -> int:
     if resume:
         session = lib.last_build_session(issue)
 
+    combined, conflicts = resume and sent_back_over_main(issue), []
+    if combined:
+        merged = lib.run(["git", "merge", "--no-edit", "main"])
+        if merged.returncode != 0:
+            conflicts = lib.run(["git", "diff", "--name-only", "--diff-filter=U"]).stdout.splitlines()
+            if not conflicts:
+                detail = (merged.stderr or merged.stdout or "").strip()
+                lib.log_event("build_merge_failed", issue, {"branch": branch, "detail": detail[-2000:]})
+                lib.ask_person(issue, "Main could not be combined with the Builder's branch, so it did not start.", detail)
+                _back_to_main(issue)
+                print(f"BUILD FAILED: git merge failed: {detail}")
+                return 1
+
     # Outside the repo, so the pictures can never be committed.
     pictures = tempfile.mkdtemp(prefix="factory-screenshots-") if "check" in lib.npm_scripts() else ""
 
@@ -166,6 +187,8 @@ def main() -> int:
             "ISSUE_BODY": issue_body,
             "PRIOR_FEEDBACK": prior_feedback,
             "SCREENSHOTS": pictures,
+            "COMBINED": "yes" if combined and not conflicts else "",
+            "CONFLICTS": ", ".join(conflicts),
         },
     )
 
