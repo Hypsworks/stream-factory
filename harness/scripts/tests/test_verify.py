@@ -976,6 +976,82 @@ class NoProveScriptTest(_MainPipelineTestBase):
         self.assertIsNotNone(self._gh_call("gh", "pr", "merge"))
 
 
+class LeftoverCopyTest(_MainPipelineTestBase):
+    """A review's temporary copy never keeps the next review from its branch (#28)."""
+
+    verdict_text = "VERDICT: APPROVE\n"
+    existing_pr_num = "5"
+    retry_label = ""
+    remove_fails = False
+
+    def _fake_run(self, cmd, **kwargs):
+        if self.remove_fails and cmd[:3] == ["git", "worktree", "remove"]:
+            return SimpleNamespace(returncode=1, stdout="", stderr="a file is locked")
+        return super()._fake_run(cmd, **kwargs)
+
+    def leave_copy(self, prefix="factory-review-"):
+        """A copy of the branch, as a review that never cleaned up leaves it."""
+        copy = Path(tempfile.mkdtemp(prefix=prefix))
+        self.addCleanup(lambda: shutil.rmtree(copy, ignore_errors=True))
+        _git(self.repo_dir, "worktree", "add", str(copy), self.branch)
+        return copy
+
+    def copies(self):
+        return _git(self.repo_dir, "worktree", "list", "--porcelain").stdout.count("worktree ") - 1
+
+    def test_branch_is_free_again_when_git_cannot_remove_the_copy(self):
+        self.remove_fails = True
+        self.assertEqual(self._run_main(), 0)
+        self.assertEqual(self.copies(), 0)
+        _git(self.repo_dir, "checkout", "-q", self.branch)
+
+    def test_copy_whose_folder_is_gone_does_not_block(self):
+        shutil.rmtree(self.leave_copy(prefix="tmp"))  # also one from before copies had their own name
+        self.assertEqual(self._run_main(), 0)
+        self.assertEqual(self.copies(), 0)
+
+    @unittest.skipUnless(verify.fcntl, "no guard on Windows")
+    def test_copy_left_by_a_cut_off_review_does_not_block(self):
+        for locked in (False, True):  # git keeps a copy locked while it is still making it
+            with self.subTest(locked=locked):
+                copy = self.leave_copy()
+                if locked:
+                    _git(self.repo_dir, "worktree", "lock", str(copy))
+                self.assertEqual(self._run_main(), 0)
+                self.assertFalse(copy.exists())
+                self.assertEqual(self.copies(), 0)
+
+    @unittest.skipUnless(verify.fcntl, "no guard on Windows")
+    def test_copy_of_a_running_review_is_not_removed(self):
+        copy = self.leave_copy()
+        with verify.review_lock(self.branch) as alone:
+            self.assertTrue(alone)
+            self.assertEqual(self._run_main(), 1)
+        self.assertTrue((copy / "file.txt").is_file())
+        self.assertEqual(self.copies(), 1)
+
+    @unittest.skipUnless(verify.fcntl, "no guard on Windows")
+    def test_running_review_holds_the_lock_and_releases_it(self):
+        seen, run = [], self._fake_run
+
+        def watch(cmd, **kwargs):
+            if cmd == ["fake-tests"]:
+                with verify.review_lock(self.branch) as alone:  # git finds the same lock from the copy
+                    seen.append(alone)
+            return run(cmd, **kwargs)
+
+        with mock.patch.object(self, "_fake_run", side_effect=watch):
+            self.assertEqual(self._run_main(), 0)
+        self.assertEqual(seen, [False])
+        with verify.review_lock(self.branch) as alone:
+            self.assertTrue(alone)
+
+    def test_a_copy_someone_else_made_is_not_removed(self):
+        copy = self.leave_copy(prefix="mine-")
+        self.assertEqual(self._run_main(), 1)
+        self.assertTrue((copy / "file.txt").is_file())
+
+
 class MainRejectRetryTest(_MainPipelineTestBase):
     """VERDICT: REJECT below MAX_RETRIES must bump the retry:N label and
     route back to state:ready, not state:needs-human (verify.py:172-185)."""
