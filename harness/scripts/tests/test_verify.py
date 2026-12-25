@@ -445,6 +445,7 @@ class _MainPipelineTestBase(unittest.TestCase):
     flow instead of a hand-rolled stand-in for it."""
 
     issue = "62"
+    detected = staticmethod(lambda: [["fake-tests"]])  # the test commands it finds
     branch = "auto/issue-62"
 
     def setUp(self):
@@ -517,7 +518,7 @@ class _MainPipelineTestBase(unittest.TestCase):
              mock.patch.object(lib, "log_event") as self.log, \
              mock.patch.object(lib, "bump_counter"), \
              mock.patch.object(gate, "check_gate", return_value=(True, "")), \
-             mock.patch.object(verify, "detect_test_cmd", return_value=[["fake-tests"]]), \
+             mock.patch.object(verify, "detect_test_cmd", side_effect=lambda: self.detected()), \
              mock.patch.object(sys, "argv", ["verify.py", self.issue, self.branch]):
             return verify.main()
 
@@ -1098,9 +1099,8 @@ class NewestMainTest(_MainPipelineTestBase):
     def test_main_without_tests_is_not_what_is_broken(self):
         self.move_main()
         self.broken = lambda files: "other.txt" in files
-        added = lambda: [["fake-tests"]] if Path("file.txt").read_text(encoding="utf-8") == "fixed\n" else []
-        with mock.patch.object(verify, "detect_test_cmd", side_effect=added):
-            code, said = self.finish()
+        self.detected = lambda: [["fake-tests"]] if Path("file.txt").read_text(encoding="utf-8") == "fixed\n" else []
+        code, said = self.finish()
         self.assertEqual(code, 1)
         self.assertIn(f"REASON: {lib.TOGETHER}", said)
         self.assert_label("retry:1")
