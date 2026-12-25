@@ -22,6 +22,7 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 import lib
+import plan
 import run
 
 PORT = 8791
@@ -194,6 +195,10 @@ def usage_table(name: str, groups: dict[str, list[dict]], bars: bool = False) ->
          (f'<i style="width:{t["cost"] / most * 6:.2f}rem"></i>' if bars else "") + f'${t["cost"]:.2f}'] for key, t in totals.items()])
 
 
+def plan_note(written: dict | None) -> str:
+    return f'<p><small>The plan, written {clock(written["ts"])}:</small></p><pre>{escape(written["text"])}</pre>' if written else ""
+
+
 def page() -> str:
     config = lib.load_config(lib.CONFIG_FILE)
     repos = {Path(t["env"]["HARNESS_REPO_CONFIG"]).stem: t for t in run.repo_targets()}
@@ -223,9 +228,11 @@ def page() -> str:
             waits = [n for n in run.named_after(issue["body"]) if n in seen[name]["open"]]
             queue.append([*row, f"After {', '.join(waits)}" if waits else "Next in line" if state == "ready" else "Being sorted", risk])
 
+    plans = {name: plan.read(target["cwd"] / ".harness") for name, target in repos.items()}
     now = "".join(
         f'<p class="now"><b>{stage}</b> {escape(name)} {own_page(name, issues[name, n]) if (name, n) in issues else escape(n)}'
-        f' <small>for {seconds // 60} min</small></p>' for name, n, stage, seconds in working) or "<p>Nothing right now.</p>"
+        f' <small>for {seconds // 60} min</small></p>{plan_note(plans.get(name, {}).get(n))}'
+        for name, n, stage, seconds in working) or "<p>Nothing right now.</p>"
     first_time = sum(job["builds"] == 1 for job in finished)
     reviews = [e for events in logs.values() for e in events if e["event"] == "jev_review"]
     risks = Counter(e.get("label", "").split(",")[0].removeprefix("risk:") for events in logs.values() for e in events if e["event"] == "triage_complete")

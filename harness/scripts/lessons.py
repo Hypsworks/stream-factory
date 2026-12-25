@@ -38,7 +38,8 @@ def _gh_json(*args: str):
 
 def _ours(issue: dict) -> list[str]:
     # Anyone can comment on a public repo, so only trust what this account wrote.
-    return [c["body"] for c in issue.get("comments", []) if c.get("viewerDidAuthor")]
+    return [c["body"] for c in issue.get("comments", [])
+            if c.get("viewerDidAuthor") and not c["body"].startswith(lib.PLAN_HEADING)]
 
 
 def _ask(issue: str, config: dict, events: list[dict]) -> None:

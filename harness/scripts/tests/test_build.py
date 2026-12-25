@@ -548,6 +548,9 @@ class CombinedWithMainTest(unittest.TestCase):
         seen = self.start("file.txt")
         self.assertIn("UU file.txt", seen["status"])
         self.assertIn("conflict: file.txt", seen["prompt"])
+        # Solving it changes files, so the plan comes before it (#162).
+        self.assertLess(seen["prompt"].index("write your plan"), seen["prompt"].index("conflict: file.txt"))
+        self.assertNotIn("Solve this first", seen["prompt"])
         # It gave up without solving it: the clone must still get back to a clean main.
         self.assertEqual(_current_branch(self.repo_dir), "main")
         self.assertEqual(_git(self.repo_dir, "status", "--porcelain").stdout, "")
