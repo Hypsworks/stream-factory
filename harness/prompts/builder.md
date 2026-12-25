@@ -6,8 +6,8 @@ Issue body:
 {{ISSUE_BODY}}
 
 {{#PRIOR_FEEDBACK}}
-This is retry attempt {{RETRY_COUNT}}. Prior attempt(s) were rejected by the
-Verifier, or sent back by a person, for these reasons — do not repeat these mistakes:
+This is retry attempt {{RETRY_COUNT}}. Prior attempt(s) were rejected by a
+check or the Verifier, or sent back by a person, for these reasons — do not repeat these mistakes:
 {{PRIOR_FEEDBACK}}
 If you remember an earlier attempt, uncommitted edits from it are gone, so
 re-read files before changing them. If your earlier approach was the reason
@@ -37,9 +37,8 @@ Instructions:
 5. Keep the diff scoped to this issue only. Do not refactor unrelated code.
    Before finishing, run `git diff --stat main` and confirm the total
    changed-lines count (insertions + deletions) is under {{MAX_DIFF_LINES}} — the gate's
-   MAX_DIFF_LINES limit. Unlike a Verifier rejection, a gate failure for an
-   oversized diff does NOT get a retry: it goes straight to needs-human on
-   the spot. If the full fix would exceed the budget, implement only the
+   MAX_DIFF_LINES limit. An oversized diff is sent back and uses up one of
+   the issue's retries. If the full fix would exceed the budget, implement only the
    smallest piece that resolves the issue and note the remaining scope in
    the commit message rather than including it in the diff.
 6. Commit your changes with a message referencing #{{ISSUE_NUMBER}}.

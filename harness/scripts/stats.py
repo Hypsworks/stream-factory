@@ -15,7 +15,7 @@ from build import render
 
 OVER = lessons.STOPPED | lessons.DONE
 BUILT = {"build_complete", "build_infra_failure", "build_push_failed"}
-CHECKS = ("REASON: the test suite fails", "REASON: `npm run")  # sent back by a check, not the reviewer
+CHECKS = ("REASON: the test suite fails", "REASON: `npm run", "REASON: gate check failed")  # sent back by a check, not the reviewer
 # What can end a review. A verify_error does so after an approval (not merged), except for these reasons.
 VERDICTS = {"verify_reject_retry", "verify_reject_final", "verify_awaiting_merge", "verify_approve", "verify_error"}
 NO_VERDICT = ("verifier did not run", "git worktree add failed", "npm run check could not run")

@@ -42,6 +42,13 @@ in, and never in `.harness/` there. A `Write` or `Edit` without a path in
 not limited. **This is no sandbox**: a test command runs any code the agent wrote,
 with the rights of the factory's user, and so can other commands you allow.
 
+When the gate refuses work because no test file changed, the change is too large
+(lines or binary files) or lint failed, it goes back to the Builder with the reason,
+like a rejection by the Verifier, and counts toward `MAX_RETRIES`. A forbidden
+path, going around in circles (oscillation) and any other reason go straight to a
+person. The gate reports only the first problem it finds. Work it refused is never
+reviewed or approved.
+
 If the target repo's `package.json` has a `check` script, it runs on the changed
 files after the tests. Exit code 1 sends the work back to the Builder, anything
 else but 0 stops for a person. PNGs it saves in `$SCREENSHOTS` are shown to the
@@ -272,7 +279,8 @@ merged after that, apart from a merge already being sent to GitHub. Delete the f
 pick up where it left off.
 
 ## Exit conditions (see config.env)
-- `MAX_RETRIES` per issue before `state:needs-human`
+- `MAX_RETRIES` per issue before `state:needs-human`, counting send-backs by the
+  Verifier, the tests, `npm run check` and the gate's fixable reasons
 - `MAX_OPEN_AUTO_ISSUES` — Scanner stops filing once backlog this large
 - `MAX_REJECT_RATE` over trailing N issues — Overseer halts daemon
 - `MAX_DAILY_CYCLES` — hard daily ceiling, Overseer halts daemon
