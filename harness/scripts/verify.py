@@ -18,6 +18,7 @@ from pathlib import Path
 import gate
 import jev
 import lib
+import tryit
 from build import render
 from lib import npm_scripts
 
@@ -256,7 +257,7 @@ def outside_checks(pr: str) -> tuple[list[str], list[str]]:
     return failed, running
 
 
-def report(issue, base: str, branch: str, checked: bool, doubts: dict[str, float] | None, about_tests: list[str], proved: str | None, failed: list[str], running: list[str], tested: str) -> str:
+def report(issue, base: str, branch: str, checked: bool, doubts: dict[str, float] | None, about_tests: list[str], proved: str | None, failed: list[str], running: list[str], tested: str, tried: str) -> str:
     """What was done and why (the Builder's words), what was checked, and what it took (from the log)."""
     events = lib.issue_events(issue)
     calls = [e for e in events if e.get("event") == "claude_call"]
@@ -285,7 +286,7 @@ def report(issue, base: str, branch: str, checked: bool, doubts: dict[str, float
         lines.append(f"- Jev can't judge these, as it doesn't see the tests: {named}")
     lines += [f"- ⚠️ **Failed outside the factory: {link}.** Look at it before merging." for link in failed]
     lines += [f"- Still running: {link}." for link in running]
-    lines += ["", "### Changed files"]
+    lines += ["", "### Tried for real", tried, "", "### Changed files"]
     for row in lib.run(["git", "diff", "--numstat", base, branch]).stdout.splitlines():
         added, removed, name = row.split("\t")
         lines.append(f"- `{name}` (+{added} −{removed})")
@@ -448,6 +449,7 @@ def review(alone: bool) -> int:
     check_code, check_output, pictures, doubts, proved = 0, "", {}, None, None
     about_tests: list[str] = []
     together, moved = ("", "", ""), False
+    unapproved, material, tried = False, "", ""
     try:
         gate_passed, gate_reason = gate.check_gate(issue, branch, base, config)
         if gate_passed:
@@ -460,10 +462,13 @@ def review(alone: bool) -> int:
             check_code, check_output, pictures = run_repo_check(changed)
             checked = "check" in npm_scripts()
         if gate_passed and tests_passed and check_code == 0:
-            pre_fix_output = pre_fix_test_output(base, branch, changed_test_files(base, branch))
             issue_text = lib.run(
                 ["gh", "issue", "view", str(issue), "--json", "title,body", "-q", '.title + "\\n\\n" + .body']
             ).stdout
+            unapproved = tryit.changed(issue, issue_text)
+        if gate_passed and tests_passed and check_code == 0 and not unapproved:
+            material, tried = tryit.run(issue, issue_text, config)
+            pre_fix_output = pre_fix_test_output(base, branch, changed_test_files(base, branch))
             doubts, about_tests = ask_jev(issue, base, branch, issue_text, config.get("TYPESAFE_API_KEY", ""))
             values = {
                 "ISSUE_NUMBER": str(issue),
@@ -473,6 +478,7 @@ def review(alone: bool) -> int:
                 "TEST_OUTPUT": test_output,
                 "PRE_FIX_TEST_OUTPUT": pre_fix_output,
                 "GATE_RESULT": "PASS",
+                "TRIED": material,
                 "DOUBTS": "\n".join(f"- {point}" for point in doubts or []) or "none",
                 "SCREENSHOTS": ", ".join(f"{SCREENSHOT_DIR}/{name}" for name in pictures) or "none",
             }
@@ -522,6 +528,13 @@ def review(alone: bool) -> int:
     if check_code != 0:
         return stop(issue, "npm run check could not run", check_output.strip())
 
+    if unapproved:
+        lib.ask_person(issue, "The `## Try it` part changed after the work was approved, so nothing in it was run. "
+                              "Read it: adding `state:ready` again approves it as it is now.", "")
+        lib.log_event("verify_try_changed", issue, {})
+        print("STOPPED: the Try it part changed")
+        return 1
+
     if lib.usage_limited(verdict):
         # Still labelled in-review, so run.py verifies it again after the pause.
         print("VERIFY PAUSED: usage limit reached")
@@ -554,7 +567,7 @@ def review(alone: bool) -> int:
         lib.run(["gh", "pr", "comment", pr, "--body", "Auto-verified by the Verifier agent."])
     publish_pictures(pr, issue, tested_sha, pictures)
     failed, running = outside_checks(pr)
-    done = report(issue, base, branch, checked, doubts, about_tests, proved, failed, running, tested)
+    done = report(issue, base, branch, checked, doubts, about_tests, proved, failed, running, tested, tried)
     lib.run(["gh", "pr", "edit", pr, "--body", f"Closes #{issue}.\n\n{done}"])
     link = pr if pr.startswith("http") else f"#{pr}"
 
@@ -563,6 +576,7 @@ def review(alone: bool) -> int:
         return 1
 
     if not lib.auto_merge(config):
+        lib.keep_mark(issue, None)  # sent back and approved again, the text of then counts
         lib.run(["gh", "issue", "comment", str(issue), "--body",
                  f"{lib.READY_NOTE}: {link}\n\n{done}\n\nTo send it back, comment here with what to change, then add the `state:ready` label."])
         lib.set_state_label(issue, "awaiting-merge")

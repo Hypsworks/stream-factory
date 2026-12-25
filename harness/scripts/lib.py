@@ -301,6 +301,7 @@ def tell_about(issue, what: str) -> None:
 
 def ask_person(issue, what: str, detail: str) -> None:
     """Hand the issue to a person, and say on it what happened and what they can do."""
+    keep_mark(issue, None)  # their next go-ahead approves the text as it is then
     set_state_label(issue, "needs-human")
     fence = "`" * 8  # longer than any the detail is likely to contain
     shown = f"\n\n{fence}\n{detail.strip()[-1500:]}\n{fence}" if detail.strip() else ""
@@ -308,6 +309,23 @@ def ask_person(issue, what: str, detail: str) -> None:
          f"{STOP_NOTE} {what}{shown}\n\nNothing was merged. To try again, comment with what to "
          "change (if anything) and add the `state:ready` label."])
     tell_about(issue, f"✋ **Needs you.** {what}")
+
+
+def marks() -> dict:
+    """Per issue, a fingerprint of its `## Try it` part as it was approved (tryit.py)."""
+    try:
+        return json.loads((HARNESS_DIR / "approved_try.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def keep_mark(issue, mark: str | None) -> None:
+    kept = marks()
+    if kept.pop(str(issue), None) is None and mark is None:
+        return
+    if mark is not None:
+        kept[str(issue)] = mark
+    (HARNESS_DIR / "approved_try.json").write_text(json.dumps(kept), encoding="utf-8")
 
 
 def is_halted() -> bool:
