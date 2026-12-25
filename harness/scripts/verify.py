@@ -33,25 +33,53 @@ def _shallow_glob(pattern: str, max_depth: int = 4):
             yield candidate
 
 
-def detect_test_cmd() -> list[str] | None:
-    """Prefer an npm "test" script if present, else a run_tests.sh
-    entrypoint, else a Python unittest layout (test_*.py under a tests/
-    dir), searched a few levels deep to allow a nested harness/ layout --
-    instead of assuming npm/jest like the old script did."""
+def _python_test_folders() -> list[Path]:
+    """Every folder with test_*.py files, without those that discovery from a
+    folder above already runs: it goes down through packages only."""
+    found = {candidate.parent for candidate in _shallow_glob("test_*.py")}
+
+    def reached_from_above(folder: Path) -> bool:
+        while folder != folder.parent and (folder / "__init__.py").is_file():
+            folder = folder.parent
+            if folder in found:
+                return True
+        return False
+
+    return sorted(folder for folder in found if not reached_from_above(folder))
+
+
+def detect_test_cmd() -> list[list[str]]:
+    """The commands that run the tests. Prefer an npm "test" script if present,
+    else a run_tests.sh entrypoint, else one Python unittest run per folder with
+    test_*.py files, searched a few levels deep to allow a nested harness/
+    layout."""
     if "test" in npm_scripts():
-        return ["npm", "test"]
+        return [["npm", "test"]]
     for candidate in _shallow_glob("run_tests.sh"):
-        return ["bash", str(candidate)]
-    for candidate in _shallow_glob("test_*.py"):
-        return ["python", "-m", "unittest", "discover", "-s", str(candidate.parent), "-p", "test_*.py"]
-    return None
+        return [["bash", str(candidate)]]
+    return [["python", "-m", "unittest", "discover", "-s", str(folder), "-p", "test_*.py"]
+            for folder in _python_test_folders()]
 
 
-def run_test_cmd(cmd: list[str] | None) -> tuple[bool, str]:
-    if cmd is None:
+def run_test_cmd(cmds: list[list[str]]) -> tuple[bool, str]:
+    """Run every command; the tests pass only when all of them do."""
+    if not cmds:
         return False, "no test runner detected (checked package.json scripts.test, run_tests.sh and test_*.py)"
-    result = lib.run(cmd, until_halted=True)
-    return result.returncode == 0, result.stdout + result.stderr
+    runs = [(cmd, lib.run(cmd, until_halted=True)) for cmd in cmds]
+    if len(runs) == 1:
+        result = runs[0][1]
+        return result.returncode == 0, result.stdout + result.stderr
+    # Failures go last: only the end of this is shown when the work is sent back.
+    runs.sort(key=lambda run: run[1].returncode != 0)
+    parts, failed = [], []
+    for cmd, result in runs:
+        folder = cmd[cmd.index("-s") + 1]
+        parts.append(f"--- {folder} ---\n{result.stdout + result.stderr}")
+        if result.returncode != 0:
+            failed.append(folder)
+    if failed:
+        parts.append(f"Tests failed in: {', '.join(failed)}")
+    return not failed, "\n".join(parts)
 
 
 def run_repo_check(changed: list[str]) -> tuple[int, str, dict[str, bytes]]:
@@ -274,7 +302,7 @@ def pre_fix_test_output(base: str, branch: str, test_files: list[str]) -> str:
             result = lib.run(["python", "-m", "unittest", module], until_halted=True)
         else:
             # Use the repo's own test runner; not every JavaScript repo has Jest.
-            result = lib.run(["npm", "test", "--", f] if detect_test_cmd() == ["npm", "test"] else ["npx", "jest", f], until_halted=True)
+            result = lib.run(["npm", "test", "--", f] if detect_test_cmd() == [["npm", "test"]] else ["npx", "jest", f], until_halted=True)
         chunks.append(f"--- {f} ---\n{result.stdout + result.stderr}")
 
     lib.run(["git", "checkout", branch, "--", "."])
@@ -306,9 +334,9 @@ def main() -> int:
     try:
         gate_passed, gate_reason = gate.check_gate(issue, branch, base, config)
         if gate_passed:
-            test_cmd = detect_test_cmd()
-            tests_passed, test_output = run_test_cmd(test_cmd)
-            if test_cmd is None:
+            test_cmds = detect_test_cmd()
+            tests_passed, test_output = run_test_cmd(test_cmds)
+            if not test_cmds:
                 gate_passed, gate_reason = False, test_output
         if gate_passed and tests_passed:
             changed = lib.run(["git", "diff", "--name-only", base, branch]).stdout.splitlines()

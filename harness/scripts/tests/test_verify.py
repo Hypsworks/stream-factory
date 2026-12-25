@@ -172,9 +172,66 @@ class DetectTestCmdPythonFallbackTest(unittest.TestCase):
             cmd = verify.detect_test_cmd()
         finally:
             os.chdir(old_cwd)
-        self.assertIsNotNone(cmd)
-        self.assertEqual(cmd[:4], ["python", "-m", "unittest", "discover"])
-        self.assertEqual(Path(cmd[5]).name, "tests")
+        self.assertEqual(len(cmd), 1)
+        self.assertEqual(cmd[0][:4], ["python", "-m", "unittest", "discover"])
+        self.assertEqual(Path(cmd[0][5]).name, "tests")
+
+
+class EveryPythonTestFolderTest(unittest.TestCase):
+    """Only the first folder with test_*.py files used to be run (#38)."""
+
+    passing = "import unittest\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        pass\n"
+    failing = passing.replace("pass\n", "self.fail('BROKEN')\n")
+
+    def setUp(self):
+        self.tmpdir = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(self.tmpdir, ignore_errors=True))
+        old_cwd = os.getcwd()
+        os.chdir(self.tmpdir)
+        self.addCleanup(lambda: os.chdir(old_cwd))
+
+    def write(self, name, text):
+        path = Path(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def run_tests(self):
+        return verify.run_test_cmd(verify.detect_test_cmd())
+
+    def test_a_failure_in_any_folder_fails_and_is_named_last(self):
+        for broken, fine in (("backend", "worker"), ("worker", "backend")):
+            with self.subTest(broken=broken):
+                self.write(f"{broken}/tests/test_a.py", self.failing)
+                self.write(f"{fine}/tests/test_a.py", self.passing)
+                passed, output = self.run_tests()
+                self.assertFalse(passed)
+                first = output.index(f"--- {Path(fine, 'tests')} ---")
+                second = output.index(f"--- {Path(broken, 'tests')} ---")
+                self.assertLess(first, second)
+                self.assertIn("BROKEN", output[second:])
+                self.assertTrue(output.endswith(f"Tests failed in: {Path(broken, 'tests')}"), output)
+
+    def test_passes_when_every_folder_passes(self):
+        self.write("backend/test_a.py", self.passing)
+        self.write("worker/test_a.py", self.passing)
+        passed, output = self.run_tests()
+        self.assertTrue(passed, output)
+        self.assertEqual(output.count("Ran 1 test"), 2)
+
+    def test_a_package_inside_a_test_folder_runs_once_from_above(self):
+        self.write("tests/__init__.py", "")
+        self.write("tests/helper.py", "")
+        self.write("tests/test_a.py", self.passing)
+        self.write("tests/unit/__init__.py", "")
+        self.write("tests/unit/test_b.py", "import helper\n" + self.passing)
+        passed, output = self.run_tests()
+        self.assertTrue(passed, output)
+        self.assertIn("Ran 2 tests", output)
+
+    def test_a_plain_folder_inside_a_test_folder_runs_too(self):
+        self.write("tests/test_a.py", self.passing)
+        self.write("tests/unit/test_b.py", self.failing)
+        self.assertFalse(self.run_tests()[0])
 
 
 class PreFixTestOutputPythonDispatchTest(unittest.TestCase):
@@ -291,10 +348,10 @@ class PreFixJavaScriptRunnerTest(unittest.TestCase):
         return next(c for c in calls if c[0] != "git")
 
     def test_uses_the_repos_own_test_script(self):
-        self.assertEqual(self._command_for(["npm", "test"]), ["npm", "test", "--", "a.test.js"])
+        self.assertEqual(self._command_for([["npm", "test"]]), ["npm", "test", "--", "a.test.js"])
 
     def test_falls_back_to_jest(self):
-        self.assertEqual(self._command_for(None), ["npx", "jest", "a.test.js"])
+        self.assertEqual(self._command_for([]), ["npx", "jest", "a.test.js"])
 
 
 class ChangedTestFilesFalsePositiveTest(unittest.TestCase):
@@ -458,7 +515,7 @@ class _MainPipelineTestBase(unittest.TestCase):
              mock.patch.object(lib, "log_event") as self.log, \
              mock.patch.object(lib, "bump_counter"), \
              mock.patch.object(gate, "check_gate", return_value=(True, "")), \
-             mock.patch.object(verify, "detect_test_cmd", return_value=["fake-tests"]), \
+             mock.patch.object(verify, "detect_test_cmd", return_value=[["fake-tests"]]), \
              mock.patch.object(sys, "argv", ["verify.py", self.issue, self.branch]):
             return verify.main()
 
