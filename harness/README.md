@@ -58,7 +58,7 @@ A failure doesn't send the work back, since the Builder may not be allowed to
 change those files. The report warns about it with the last lines of its output,
 and the work is never merged by itself.
 
-An issue can ask for the change to be tried for real, for mistakes that stand-ins in tests hide:
+An issue can ask for the change to be tried for real before the review:
 
 ````markdown
 ## Try it
@@ -67,17 +67,11 @@ python3 app.py --help
 ```
 ````
 
-Each line in the code blocks under that heading is one command (10 at most, 2 minutes each). They run
-after the tests and before the Verifier, on a throwaway duplicate of the finished branch. The Verifier
-judges the results, so a failed command rejects nothing by itself, and the report shows them under
-"Tried for real". Only the issue's text counts, as it was when the factory first saw it approved; if
-that part changes later, you are asked before anything runs.
-
-They see only `/usr`, that duplicate (without git history) and `node_modules`: no keys, home folder,
-`config.env`, GitHub sign-in or network, so calls to Claude don't work there yet. `gh` and `git push`
-only write down what would have been sent, and reading with `gh` fails. This needs Linux with
-`unshare`, `setpriv` and user namespaces, else nothing is run and the report says so. Text that looks
-like a key is removed from what is shown.
+Each line is a command (10 at most, 2 minutes each), run on a throwaway duplicate of the branch with no
+keys, GitHub sign-in or network (so no calls to Claude yet); `gh` and `git push` only write down what
+would be sent. The Verifier judges the results. If that part changes after approval, you are asked first.
+This needs Linux with `unshare` and `setpriv`, else nothing is run. Known limit: the network block does
+not cover the separate channel from Linux under Windows (WSL) to Windows.
 
 If main has moved since a branch started, the approved work is also combined with the newest main in the
 review's temporary copy and checked there; a conflict or a new failure goes back to the Builder, while a

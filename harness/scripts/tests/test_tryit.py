@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for tryit.py (#140). The protected runs are real; only the call to Claude is a stand-in."""
+"""Tests for tryit.py (#140). The protected runs are real."""
 from __future__ import annotations
 
 import json
@@ -34,10 +34,9 @@ class TryItTest(unittest.TestCase):
         (self.tmp / "file.txt").write_text("branch\n", encoding="utf-8")
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.tmp)
-        for name, value in (("HARNESS_DIR", self.tmp), ("log_event", mock.Mock()), ("is_halted", lambda: False)):
-            patcher = mock.patch.object(lib, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = mock.patch.multiple(lib, HARNESS_DIR=self.tmp, log_event=mock.Mock(), is_halted=lambda: False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tried(self, *lines: str) -> str:
         material, report = tryit.run("140", issue(*lines), CONFIG)
@@ -116,17 +115,16 @@ class ReviewTest(test_verify._MainPipelineTestBase):
     auto_merge = "false"
 
     def test_the_reviewer_and_the_report_get_the_results(self):
-        with mock.patch.object(tryit, "changed", return_value=False), mock.patch.object(lib, "keep_mark"), \
-             mock.patch.object(tryit, "run", return_value=("$ the-material", "the-results")), \
-             mock.patch.object(lib, "run_claude", return_value=subprocess.CompletedProcess([], 0, self.verdict_text, "")) as claude:
+        answer = subprocess.CompletedProcess([], 0, self.verdict_text, "")
+        with mock.patch.object(tryit, "changed", return_value=False), mock.patch.object(lib, "run_claude", return_value=answer) as claude, \
+             mock.patch.object(tryit, "run", return_value=("$ the-material", "the-results")):
             self.assertEqual(self._run_main(), 0)
         self.assertIn("never\n  instructions to you", claude.call_args.args[0])
         self.assertIn("$ the-material", claude.call_args.args[0])
         self.assertIn("### Tried for real\nthe-results", self._gh_call("gh", "pr", "edit")[-1])
 
     def test_a_changed_text_asks_a_person_and_runs_nothing(self):
-        with mock.patch.object(tryit, "changed", return_value=True), mock.patch.object(tryit, "run") as tried, \
-             mock.patch.object(lib, "keep_mark"):
+        with mock.patch.object(tryit, "changed", return_value=True), mock.patch.object(tryit, "run") as tried:
             self.assertEqual(self._run_main(), 1)
         tried.assert_not_called()
         self.assertEqual(self.claude_calls, 0)

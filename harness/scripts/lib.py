@@ -311,7 +311,6 @@ def marks() -> dict:
 
 
 def keep_mark(issue, mark: str | None) -> None:
-    """Remember it, or forget it with None."""
     kept = marks()
     if kept.pop(str(issue), None) is None and mark is None:
         return

@@ -1,7 +1,5 @@
-"""Runs the commands under an issue's `## Try it` heading, walled off from everything else.
-Linux only: its own user, mount, network and process namespaces (util-linux `unshare` and `setpriv`).
-Inside there is the system (read-only), a throwaway duplicate of the review's copy, and
-stand-ins for gh and git push that only write down what would have been sent."""
+"""Runs the commands under an issue's `## Try it` heading, walled off from everything else
+in Linux user, mount, network and process namespaces."""
 from __future__ import annotations
 
 import hashlib
@@ -21,11 +19,9 @@ SENT = "factory: would have been sent"
 STANDINS = {
     "gh": r"""#!/bin/sh
 case "$1 $2" in
-  "api "*) case " $* " in *" -f"*|*" -F"*|*" --field"*|*" --raw-field"*|*" --input"*|*" -X"*|*" --method"*) ;; *) read=1 ;; esac ;;
-  *" view"|*" list"|*" status"|*" checks"|*" diff"|"search "*|"auth "*) read=1 ;;
+  *" create"|*" comment"|*" edit"|*" close"|*" reopen"|*" merge"|*" review"|*" delete") echo "gh $*" >>/tmp/.sent ;;
+  *) echo "gh: reading from GitHub is not possible while trying a change out" >&2; exit 1 ;;
 esac
-if [ "$read" ]; then echo "gh: reading from GitHub is not possible while trying a change out" >&2; exit 1; fi
-echo "gh $*" >>/tmp/.sent
 for a; do case $a in -|*=@-) cat >>/tmp/.sent ;; esac; done
 """,
     "git": r"""#!/bin/sh
@@ -188,5 +184,4 @@ def run(issue, issue_text: str, config: dict) -> tuple[str, str]:
 
     lib.log_event("try_it", issue, {"ran": len(done), "results": [outcome for _, outcome, _ in done],
                                     "problem": redact(problem, config)})
-    fence = "`" * 8
-    return shown(3000), f"{fence}\n{shown(600)}\n{fence}"
+    return shown(3000), "{0}\n{1}\n{0}".format("`" * 8, shown(600))
