@@ -134,6 +134,48 @@ class LoadConfigTest(unittest.TestCase):
         config = self._write_and_load("KEY=value  # trailing comment\n")
         self.assertEqual(config["KEY"], "value")
 
+    def test_keeps_hash_inside_quotes(self):
+        config = self._write_and_load(
+            'REGEX="migrations/|secrets/|#internal/"\n'
+            "SINGLE='a # b'\n"
+            'SPACED =  "# not a comment"\n'
+        )
+        self.assertEqual(config["REGEX"], "migrations/|secrets/|#internal/")
+        self.assertEqual(config["SINGLE"], "a # b")
+        self.assertEqual(config["SPACED"], "# not a comment")
+
+    def test_keeps_hash_with_no_space_before_it(self):
+        config = self._write_and_load("URL=https://example.com/#top\nCOLOR=#fff\n")
+        self.assertEqual(config, {"URL": "https://example.com/#top", "COLOR": "#fff"})
+
+    def test_strips_comment_behind_quoted_value(self):
+        config = self._write_and_load(
+            'DOUBLE="a # b"  # say "why"\n'
+            "SINGLE='#x'\t# it's a comment\n"
+        )
+        self.assertEqual(config, {"DOUBLE": "a # b", "SINGLE": "#x"})
+
+    def test_apostrophe_or_unclosed_quote_does_not_hide_a_comment(self):
+        config = self._write_and_load(
+            "NAME=Jev's  # the owner's\n"
+            'OPEN="abc  # comment\n'
+        )
+        self.assertEqual(config, {"NAME": "Jev's", "OPEN": "abc"})
+
+    def test_indented_or_commented_out_setting_is_skipped(self):
+        config = self._write_and_load('  # KEY="a # b"\n#OTHER=1\nEMPTY= # nothing\n')
+        self.assertEqual(config, {"EMPTY": ""})
+
+    def test_example_config_values_are_the_same_as_before(self):
+        example = Path(__file__).parent.parent.parent / "config.env.example"
+        before = {}
+        for line in example.read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.split("#", 1)[0].strip().partition("=")
+            if sep:
+                before[key.strip()] = value.strip().strip('"').strip("'")
+        self.assertTrue(before)
+        self.assertEqual(lib.load_config(example, own_on_top=False), before)
+
     def test_value_containing_equals_sign_is_preserved(self):
         config = self._write_and_load("URL=https://example.com/?a=1&b=2\n")
         self.assertEqual(config["URL"], "https://example.com/?a=1&b=2")
