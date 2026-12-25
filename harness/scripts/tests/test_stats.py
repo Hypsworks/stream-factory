@@ -141,5 +141,79 @@ class StatsTest(unittest.TestCase):
         self.assertEqual(len(self.prompts), 1)
 
 
+def review(issue, score=None, rejected=False, back=False) -> list[dict]:
+    """The log lines of one review with Jev."""
+    lines = [event("jev_review", issue, doubts={} if score is None else {"Secret requirement": score, "other": 0.49}),
+             event("claude_call", issue, stage="verify", cost_usd=0.5),
+             event("verify_reject_retry" if rejected else "verify_awaiting_merge", issue, reason="REASON: wrong")]
+    return lines + ([event("work_started", issue), event("build_complete", issue)] if back else [])
+
+
+def many(count: int, start=0, **how) -> list[dict]:
+    return [line for n in range(start, start + count) for line in review(n, **how)]
+
+
+class ReviewsTest(unittest.TestCase):
+    def report(self, events):
+        return stats.review_report({"secret-site": events})
+
+    def test_each_cell_of_both_tables(self):
+        kinds = [(1, {"score": 0.05, "rejected": True}), (2, {"rejected": True}), (1, {"score": 0.1, "back": True}),
+                 (2, {"score": 0.3}), (2, {"back": True}), (2, {})]
+        events, start = [], 0
+        for count, how in kinds:
+            events += many(count, start, **how)
+            start += count
+        said = self.report(events)
+        for row in ("Reviews with Jev: 10", "| The reviewer rejected it | 3 | 1 | 2 |",
+                    "| The reviewer approved it | 7 | 3 | 4 |", "| A person sent it back after an approval | 3 | 1 | 2 |",
+                    "| below 0.1 | 1 | 0 | 0 |", "| 0.1 to 0.3 | 0 | 1 | 1 |", "| 0.3 to 0.5 | 0 | 2 | 0 |",
+                    "Average cost of a review: $0.50"):
+            self.assertIn(row, said)
+        self.assertNotRegex(said, "(?i)secret")
+
+    def test_too_few_until_thirty(self):
+        self.assertIn("Too few to tune on: 29 reviews", self.report(many(29, score=0.2)))
+        self.assertNotIn("Too few", self.report(many(30, score=0.2)))
+
+    def test_each_of_the_sentences(self):
+        for events, sentence in (
+                (many(15, score=0.2, rejected=True) + many(15, 15, score=0.2), "Doubts help: 15 of 30"),
+                (many(14, score=0.2, rejected=True) + many(16, 14, score=0.2), "Doubts are mostly noise: 14 of 30"),
+                (many(6, back=True) + many(24, 6, score=0.2), "Approvals are often sent back: a person sent back 6 of 30."),
+                (many(30), "Jev has doubted nothing")):
+            self.assertIn(sentence, self.report(events))
+
+    def test_no_answer_from_jev(self):
+        failed = event("jev_infra_failure")
+        lines = review(1)[1:]
+        said = self.report([failed, *lines, failed, *review(2, score=0.2)])  # the second kept its answer
+        self.assertIn("Reviews where Jev gave no answer: 1", said)
+        self.assertIn("Reviews with Jev: 1\n", said)
+
+    def test_what_is_not_a_review_or_not_sent_back(self):
+        jev, call = review(1)[:2]
+        said = self.report([
+            jev, call, event("verify_error", reason="verifier did not run"),
+            jev, call,  # stopped here, then reviewed again
+            event("work_started"), event("verify_reject_retry", reason="REASON: the test suite fails"),
+            event("build_complete")])
+        self.assertIn("Reviews with Jev: 0", said)
+        self.assertIn("Average cost of a review: not logged", said)
+
+    def test_old_lines_and_approved_but_not_merged(self):
+        old = [{"ts": "2026-01-01T00:00:00Z", "event": name, "issue": "1", **extra} for name, extra in (
+            ("jev_review", {"doubts": {"It is blue": 0.2}}),
+            ("verify_error", {"reason": "Jev and the reviewer disagree on whether it does what was asked, so it was not merged"}),
+            ("claude_call", {"stage": "build"}), ("build_complete", {}))]
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "log.jsonl"
+            log.write_text("\n".join(map(json.dumps, old)) + "\nhalf a li", encoding="utf-8")
+            with mock.patch.object(lib, "LOG_FILE", log), mock.patch.object(run, "REPOS_DIR", Path(folder) / "none"), \
+                 mock.patch.object(sys, "argv", ["stats.py", "--reviews"]), redirect_stdout(io.StringIO()) as out:
+                stats.main()
+        self.assertIn("| A person sent it back after an approval | 1 | 1 | 0 |", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

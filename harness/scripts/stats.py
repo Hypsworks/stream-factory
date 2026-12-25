@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """The numbers across jobs, from the logs, and after every ten finished jobs one question:
-what change to the factory would help most? Never names or quotes another repo. Usage: stats.py"""
+what change to the factory would help most? Never names or quotes another repo.
+With --reviews: how often the reviews, and Jev's doubts in them, were right. Usage: stats.py [--reviews]"""
 from __future__ import annotations
 
+import sys
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -14,6 +16,11 @@ from build import render
 OVER = lessons.STOPPED | lessons.DONE
 BUILT = {"build_complete", "build_infra_failure", "build_push_failed"}
 CHECKS = ("REASON: the test suite fails", "REASON: `npm run")  # sent back by a check, not the reviewer
+# What can end a review. A verify_error does so after an approval (not merged), except for these reasons.
+VERDICTS = {"verify_reject_retry", "verify_reject_final", "verify_awaiting_merge", "verify_approve", "verify_error"}
+NO_VERDICT = ("verifier did not run", "git worktree add failed", "npm run check could not run")
+BANDS = (("below 0.1", 0.0, 0.1), ("0.1 to 0.3", 0.1, 0.3), ("0.3 to 0.5", 0.3, 0.5))
+ENOUGH = 30  # reviews with Jev before the numbers are worth tuning on
 
 
 def logs() -> dict[str, list[dict]]:
@@ -58,14 +65,87 @@ def measure(events: list[dict]) -> dict:
             "minutes": sum(worked) / 60 if worked else None, "waited": sum(waits) / 3600 if waits else None}
 
 
+def _by_issue(events: list[dict]) -> dict[str, list[dict]]:
+    by_issue = defaultdict(list)
+    for event in events:
+        by_issue[str(event.get("issue"))].append(event)
+    return by_issue
+
+
+def reviews(events: list[dict]) -> list[dict]:
+    """One job's reviews that ended in a verdict. "jev" is None when Jev wasn't asked and False when
+    it gave no answer, "score" is its strongest (lowest) doubt, "back" that a person sent it back."""
+    said, now, approval = [], {}, None
+    for event in events:
+        name = event.get("event")
+        build = name == "claude_call" and event.get("stage") == "build"
+        if name == "work_started":  # whatever was left unfinished has no verdict
+            now = {}
+        elif name == "jev_infra_failure":
+            now.setdefault("jev", False)
+        elif name == "jev_review":
+            now.update(jev=True, score=min((event.get("doubts") or {}).values(), default=None))
+        elif name == "claude_call" and event.get("stage") == "verify":
+            now["cost"] = event.get("cost_usd")
+        elif name in VERDICTS and now:
+            if name != "verify_error" or event.get("reason") not in NO_VERDICT:
+                review = {"jev": None, "score": None, "cost": None, **now,
+                          "rejected": name.startswith("verify_reject"), "back": False}
+                said.append(review)
+                approval = None if review["rejected"] else review
+            now = {}
+        # Only a person has approved work built again.
+        elif approval and (build or name in BUILT | {"build_checkout_failed"}):
+            approval["back"], approval = True, None
+    return said
+
+
+def points_to(asked: list[dict]) -> str:
+    """One sentence on what the reviews with a Jev answer say."""
+    if len(asked) < ENOUGH:
+        return f"Too few to tune on: {len(asked)} reviews with Jev, and it takes {ENOUGH}."
+    approvals = [r for r in asked if not r["rejected"]]
+    back = sum(r["back"] for r in approvals)
+    if back and back * 5 >= len(approvals):  # one in five
+        return f"Approvals are often sent back: a person sent back {back} of {len(approvals)}."
+    doubted = [r for r in asked if r["score"] is not None]
+    if not doubted:
+        return "Jev has doubted nothing, so its doubts can't be judged."
+    right = sum(r["rejected"] or r["back"] for r in doubted)
+    verdict = "Doubts help" if right * 2 >= len(doubted) else "Doubts are mostly noise"
+    return f"{verdict}: {right} of {len(doubted)} doubted reviews were rejected or sent back by a person."
+
+
+def review_report(by_repo: dict[str, list[dict]]) -> str:
+    """All repos together, and only numbers: this may be shown in public."""
+    every = [r for events in by_repo.values() for own in _by_issue(events).values() for r in reviews(own)]
+    asked = [r for r in every if r["jev"]]
+    doubted = [r for r in asked if r["score"] is not None]
+
+    def count(some: list[dict]) -> tuple[int, int, int]:
+        rejected = sum(r["rejected"] for r in some)
+        return rejected, len(some) - rejected, sum(r["back"] for r in some)
+
+    names = ("The reviewer rejected it", "The reviewer approved it", "A person sent it back after an approval")
+    columns = [count(asked), count(doubted), count([r for r in asked if r["score"] is None])]
+    costs = _known(every, "cost")
+    return "\n".join([
+        f"Reviews with Jev: {len(asked)}", "",
+        "| | Reviews | Jev doubted something | Jev doubted nothing |", "|---|---|---|---|",
+        *(f"| {name} | {' | '.join(str(column[i]) for column in columns)} |" for i, name in enumerate(names)), "",
+        "| Strongest doubt | Rejected | Approved | Sent back by a person |", "|---|---|---|---|",
+        *(f"| {name} | {' | '.join(map(str, count([r for r in doubted if low <= r['score'] < high])))} |"
+          for name, low, high in BANDS), "",
+        f"Reviews where Jev gave no answer: {sum(r['jev'] is False for r in every)}",
+        f"Average cost of a review: {f'${sum(costs) / len(costs):.2f}' if costs else 'not logged'}", "",
+        points_to(asked)])
+
+
 def finished_jobs(by_repo: dict[str, list[dict]]) -> list[dict]:
     """In the order they first finished."""
     jobs = []
     for repo, events in by_repo.items():
-        by_issue = defaultdict(list)
-        for event in events:
-            by_issue[str(event.get("issue"))].append(event)
-        for issue, own in by_issue.items():
+        for issue, own in _by_issue(events).items():
             ends = [e for e in own if e.get("event") in OVER]
             if ends:
                 jobs.append({"repo": repo, "issue": issue, "first": ends[0]["ts"],
@@ -158,6 +238,9 @@ def ask_after_ten(issue: str, config: dict) -> None:
 
 
 def main() -> int:
+    if "--reviews" in sys.argv[1:]:
+        print(review_report(logs()))
+        return 0
     jobs = finished_jobs(by_repo := logs())
     repos = [line(repo or "this repo", [job for job in jobs if job["repo"] == repo]) for repo in by_repo]
     print("\n".join([*repos, *totals(jobs)]))
