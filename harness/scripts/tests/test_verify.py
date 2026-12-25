@@ -1095,6 +1095,16 @@ class NewestMainTest(_MainPipelineTestBase):
         self.assert_label("state:needs-human")
         self.assertIsNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", "retry:1"))
 
+    def test_main_without_tests_is_not_what_is_broken(self):
+        self.move_main()
+        self.broken = lambda files: "other.txt" in files
+        added = lambda: [["fake-tests"]] if Path("file.txt").read_text(encoding="utf-8") == "fixed\n" else []
+        with mock.patch.object(verify, "detect_test_cmd", side_effect=added):
+            code, said = self.finish()
+        self.assertEqual(code, 1)
+        self.assertIn(f"REASON: {lib.TOGETHER}", said)
+        self.assert_label("retry:1")
+
     def test_prove_failing_only_when_combined_is_a_rejection(self):
         self.move_main()
         with mock.patch.object(verify, "run_prove", side_effect=["", "not noticed", ""]):
