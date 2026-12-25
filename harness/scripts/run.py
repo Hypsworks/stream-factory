@@ -31,6 +31,7 @@ import lessons
 import lib
 import publish
 import stats
+import tryit
 
 SCRIPTS_DIR = Path(__file__).parent
 REPOS_DIR = SCRIPTS_DIR.parent / "repos"
@@ -95,6 +96,8 @@ def next_issue(state: str, only: str = "") -> str:
                       "--limit", "200", "--json", "number,body,labels"])
     for issue in sorted(json.loads(listed.stdout or "[]") if listed.returncode == 0 else [], key=queue_order):
         number = str(issue["number"])
+        if state == "ready":
+            tryit.approve(number, issue["body"])
         if only and number != only:
             continue
         blockers = waiting_for(issue["body"]) if state == "ready" else []
