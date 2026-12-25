@@ -198,14 +198,20 @@ class LintTest(GateCheckTestBase):
         super().setUp()
         self.npm_calls = []
         self.npm_result = subprocess.CompletedProcess(["npm", "run", "lint"], 0, "", "")
+        patcher = mock.patch.object(gate.tryit, "project_run", side_effect=self._project_run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _fake_run(self, cmd, **kwargs):
         if cmd[0] == "git":
             return subprocess.run(cmd, cwd=self.repo_dir, text=True, capture_output=True)
-        if cmd == ["npm", "run", "lint"]:
-            self.npm_calls.append(cmd)
-            return self.npm_result
+        self.assertNotEqual(cmd[0], "npm", "lint ran without protection")
         return mock.DEFAULT
+
+    def _project_run(self, cmd):
+        self.assertEqual(cmd, ["npm", "run", "lint"])
+        self.npm_calls.append(cmd)
+        return self.npm_result, {}
 
     def _commit_package_json(self, contents: str):
         (self.repo_dir / "package.json").write_text(contents, encoding="utf-8")
