@@ -136,6 +136,18 @@ were rejected or sent back), else "doubts are mostly noise". It only reads; you 
 sending work back is read from the job's log as a build after an approval, so older logs count too. A problem
 reported in a new issue is not counted.
 
+## Does a change to the Verifier help?
+`python3 /path/to/harness/scripts/review_test.py`, in the folder you start `run.py` in, reviews old versions again
+whose outcome is known, over all repos. Bad: rejected by the reviewer or sent back by a person, and then changed.
+Good: approved, merged and never sent back. It says how many reviews that is and about what they cost, and does
+them only with `--yes`. `--limit` sets how many (20 by default), `--model` tries another model and `--prompt <file>`
+other instructions. It prints each case, how many bad ones were rejected and good ones approved, the cost, and what
+differs from the run before. **A few cases only show big differences**: with 10 of each, one or two more right can be luck.
+To correct a case, write `.harness/review_cases.json`: `{"my-site#7@1a2b3c4": "good"}` (or `"bad"`, `"leave out"`).
+A version is the last commit before its review, copied without later history; its tests run as in a real review.
+Unlike one, the issue text is today's and `## Try it` is not run. Nothing on GitHub or in the repos' logs changes.
+Its calls count for the daily limit, and it refuses to start while the factory runs.
+
 ## Numbers for a website
 Set both in `config.env` (without them nothing happens):
 ```bash

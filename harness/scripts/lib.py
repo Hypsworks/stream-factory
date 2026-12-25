@@ -207,13 +207,13 @@ def tool_flags(tools: str) -> list[str]:
 
 
 def run_claude(prompt: str, tools: str, stage: str, issue: str = "-", resume: str = "",
-               env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+               env: dict[str, str] | None = None, model: str = "") -> subprocess.CompletedProcess:
     if is_halted():
         return subprocess.CompletedProcess(["claude"], 1, "", "stopped by halt.lock")
     cmd = ["claude", "-p", prompt, *tool_flags(tools), "--output-format", "json", *ISOLATION_FLAGS]
     if not tools:  # --allowedTools only skips asking, and reading its own folder never asks
         cmd += ["--tools", ""]
-    model = load_config(CONFIG_FILE).get("CLAUDE_MODEL") if CONFIG_FILE.exists() else ""
+    model = model or (load_config(CONFIG_FILE).get("CLAUDE_MODEL") if CONFIG_FILE.exists() else "")
     if model:
         cmd += ["--model", model]
     result = run([*cmd, "--resume", resume] if resume else cmd, until_halted=True, env=env)
