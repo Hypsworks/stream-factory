@@ -80,6 +80,11 @@ class StatsTest(unittest.TestCase):
         self.assertIn(f"version {lib.VERSION}: 1 finished", said[3])
         self.assertRegex(lib.VERSION, "^[0-9a-f]{8}$")
 
+    def test_a_job_that_only_started_is_not_counted(self):
+        started = [event("work_started", n) for n in (7, 42, 42)]
+        jobs = stats.finished_jobs({"": [*started, event("verify_approve", 1)]})
+        self.assertEqual([job["issue"] for job in jobs], ["1"])
+
     def test_nine_jobs_ask_nothing_and_ten_ask_once_about_all_repos(self):
         for name, count in (("mine", 4), ("secret-site", 5)):
             (self.folder / name / ".git").mkdir(parents=True)

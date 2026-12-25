@@ -17,6 +17,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from datetime import datetime, timezone
@@ -30,6 +31,14 @@ for _stream in (sys.stdout, sys.stderr):
     if hasattr(_stream, "reconfigure"):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
+
+# Tests get a throwaway folder. Without this they open the files the settings name, or .harness/
+# in the folder they run from, which in the factory's own clone is its real log.
+if "unittest" in sys.modules:
+    _scratch = tempfile.TemporaryDirectory(prefix="factory-tests-")  # removed when the tests end
+    os.environ["HARNESS_DIR"] = _scratch.name  # also for the scripts a test starts
+    os.environ.pop("HARNESS_SHARED", None)
+    os.environ.pop("HARNESS_REPO_CONFIG", None)
 
 # Resolved to an absolute path *now*, at import time -- before any later
 # os.chdir() (verify.py changes cwd into an isolated worktree mid-run).
