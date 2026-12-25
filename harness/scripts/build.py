@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 
 import lib
+import plan
 
 PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
 
@@ -90,7 +91,8 @@ def get_sent_back_feedback(issue) -> str:
     except json.JSONDecodeError:
         return ""
     # Same rule as above: only this account, because anyone can comment on a public repo.
-    ours = [c["body"] for c in comments if c.get("viewerDidAuthor") and not c["body"].startswith((lib.LESSON_HEADING, lib.NUMBERS_HEADING))]
+    own_notes = (lib.LESSON_HEADING, lib.NUMBERS_HEADING, lib.PLAN_HEADING)  # the factory's, not a person's words
+    ours = [c["body"] for c in comments if c.get("viewerDidAuthor") and not c["body"].startswith(own_notes)]
     handed = [i for i, body in enumerate(ours) if body.startswith((lib.READY_NOTE, lib.STOP_NOTE))]
     if not handed:
         return ""
@@ -194,6 +196,8 @@ def main() -> int:
             "SCREENSHOTS": pictures,
             "COMBINED": "yes" if combined and not conflicts else "",
             "CONFLICTS": ", ".join(conflicts),
+            "PLAN_FILE": plan.FILE,
+            "AGAIN": "yes" if again else "",
         },
     )
 
@@ -201,9 +205,12 @@ def main() -> int:
     before_sha = lib.run(["git", "rev-parse", "HEAD"]).stdout.strip()
     # Set for the whole agent: a "SCREENSHOTS=... npm run" command is not one the Builder may run.
     env = {**os.environ, "SCREENSHOTS": pictures} if pictures else None
+    planned = plan.Watch(issue)
     try:
-        claude_result = lib.run_claude(prompt, config.get("BUILDER_TOOLS", DEFAULT_TOOLS), "build", issue, session, env=env, model=model)
+        claude_result = lib.run_claude(prompt, config.get("BUILDER_TOOLS", DEFAULT_TOOLS), "build", issue, session,
+                                       env=env, model=model, on_tick=planned)
     finally:
+        planned.close()
         if pictures:
             shutil.rmtree(pictures, ignore_errors=True)
     after_sha = lib.run(["git", "rev-parse", "HEAD"]).stdout.strip()

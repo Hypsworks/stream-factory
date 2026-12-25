@@ -78,8 +78,9 @@ def _kill_tree(proc: subprocess.Popen) -> None:
 MAX_RUN_SECONDS = 1800  # for one agent or test run, so one that hangs can't block everything
 
 
-def _run_until_halted(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
-    """Like subprocess.run, but ends within about a second of halt.lock appearing, or after MAX_RUN_SECONDS."""
+def _run_until_halted(cmd: list[str], on_tick=None, **kwargs) -> subprocess.CompletedProcess:
+    """Like subprocess.run, but ends within about a second of halt.lock appearing, or after MAX_RUN_SECONDS.
+    on_tick is called about every second while it runs."""
     deadline = time.monotonic() + MAX_RUN_SECONDS
     # Agents and tests must not find the running factory's stop file and counters: on its own repo, tests use the same names.
     kwargs["env"] = {k: v for k, v in (kwargs.get("env") or os.environ).items() if not k.startswith("HARNESS_")}
@@ -100,6 +101,8 @@ def _run_until_halted(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
                     if late:
                         err = f"{err or ''}\nstopped: took longer than {MAX_RUN_SECONDS // 60} minutes"
                     return subprocess.CompletedProcess(cmd, proc.returncode or 1, out, err)
+                if on_tick:
+                    on_tick()
     except BaseException:  # Ctrl+C must not leave the agent running either
         _kill_tree(proc)
         raise
@@ -208,7 +211,7 @@ def tool_flags(tools: str) -> list[str]:
 
 
 def run_claude(prompt: str, tools: str, stage: str, issue: str = "-", resume: str = "",
-               env: dict[str, str] | None = None, model: str = "") -> subprocess.CompletedProcess:
+               env: dict[str, str] | None = None, model: str = "", on_tick=None) -> subprocess.CompletedProcess:
     if is_halted():
         return subprocess.CompletedProcess(["claude"], 1, "", "stopped by halt.lock")
     cmd = ["claude", "-p", prompt, *tool_flags(tools), "--output-format", "json", *ISOLATION_FLAGS]
@@ -217,10 +220,11 @@ def run_claude(prompt: str, tools: str, stage: str, issue: str = "-", resume: st
     model = model or (load_config(CONFIG_FILE).get("CLAUDE_MODEL") if CONFIG_FILE.exists() else "")
     if model:
         cmd += ["--model", model]
-    result = run([*cmd, "--resume", resume] if resume else cmd, until_halted=True, env=env)
+    ticking = {"on_tick": on_tick} if on_tick else {}
+    result = run([*cmd, "--resume", resume] if resume else cmd, until_halted=True, env=env, **ticking)
     if resume and result.returncode != 0 and "No conversation found" in (result.stdout or "") + (result.stderr or ""):
         # Claude Code deletes old sessions, and they only exist on the machine that ran them.
-        result = run(cmd, until_halted=True, env=env)
+        result = run(cmd, until_halted=True, env=env, **ticking)
     return account_call(result, stage, issue, model or "")
 
 
@@ -441,6 +445,7 @@ FIRST = "queue:first"  # label: before the older ones in its repo
 # How lessons.py starts its comment. build.py must not take it for a person's words.
 LESSON_HEADING = "### What the factory could learn"
 NUMBERS_HEADING = "### What the factory's numbers say"  # stats.py, after every ten jobs
+PLAN_HEADING = "### The Builder's plan"  # plan.py, while the Builder works; also not a person's words
 # In a rejection by verify.py: build.py then combines the branch with main before the Builder starts.
 TOGETHER = "together with the newest main"
 _STATES = ["triage","needs-approval", "ready", "in-progress", "in-review", "awaiting-merge", "needs-human"]

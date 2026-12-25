@@ -19,6 +19,7 @@ from pathlib import Path
 import gate
 import jev
 import lib
+import plan
 import tryit
 from build import get_sent_back_feedback, render
 from lib import npm_scripts
@@ -291,6 +292,8 @@ def report(issue, base: str, branch: str, checked: bool, doubts: dict[str, float
     for row in lib.run(["git", "diff", "--numstat", base, branch]).stdout.splitlines():
         added, removed, name = row.split("\t")
         lines.append(f"- `{name}` (+{added} −{removed})")
+    changed = lib.run(["git", "diff", "--name-only", "--no-renames", base, branch]).stdout.splitlines()
+    lines += ["", plan.compare(issue, changed)]
     models = ", ".join(sorted({e["model"] for e in calls if e.get("model")})) or "model not recorded"
     tries = [e for e in calls if e.get("stage") == "build"]
     builds, how = len(tries), f" with {models}"

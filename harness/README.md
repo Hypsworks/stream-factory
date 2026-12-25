@@ -106,6 +106,18 @@ To feed in a new feature request at any time:
 gh issue create --title "Add CSV export" --body "..." --label "type:feature,state:ready"
 ```
 
+## The Builder's plan
+Before it changes its first file, the Builder writes a plan of ten lines at most: what it will do, which files it
+expects to change, and what could go wrong or is unclear. While it still works, the factory posts it as a comment on
+the issue, and the page shows it under "Working on" with when it was written. It doesn't wait for an answer: if you
+disagree, stop it as usual (`halt.lock`). Work done again gets a new plan that says what is different. The finished
+report says in one line whether the changed files differ from the planned ones.
+
+The Builder gets no new rights and there is no extra call to Claude: it writes `factory-plan.tmp.md` in the project,
+which the factory reads, keeps out of commits (through `.git/info/exclude`) and deletes. It is an instruction, so a
+Builder can skip it or write it late. Without a plan, or when it can't be posted, the job goes on and the log says so
+(`build_plan_missing`, `build_plan_not_posted`). The plan is never read back as an instruction or as your words.
+
 ## What you find on the issue
 Every job ends with a comment. Finished work gets a report: what changed, why,
 what to know, what was checked, the files, and the model and cost. It also warns
@@ -286,6 +298,7 @@ already queued, take `state:ready` off as well.
   runnable standalone.
 - `scripts/scan.py`, `build.py`, `verify.py`, `tune.py` —
   one `claude -p` call each, scoped to a single job.
+- `scripts/plan.py` — passes the Builder's plan on while it works, and compares it with what changed.
 - `scripts/triage.py` — picks up new issues without a `state:` label, if their
   author works on the repo (strangers' issues are ignored, so it is safe on a
   public one). It asks Jev (TypeSafe) a few yes/no questions about each, such as

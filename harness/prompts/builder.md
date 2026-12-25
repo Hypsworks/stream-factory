@@ -21,6 +21,13 @@ Solve this first, keeping what both sides meant to do, then `git add` the files
 (or `git rm` them) and `git commit`.
 {{/CONFLICTS}}
 
+First, before you change any file, write your plan to `{{PLAN_FILE}}` with Write.
+The person who asked reads it while you work. Plain words, ten lines at most: what
+you will do, then one line `Files: path, path` naming every file the whole change
+will touch, then what could go wrong or is unclear.{{#AGAIN}} This work is being done
+again, so also say what you do differently this time.{{/AGAIN}}
+Do not wait for an answer. Never commit or delete that file; the factory removes it.
+
 Instructions:
 1. Implement a fix/feature that resolves the issue.
 2. Write or update tests that specifically exercise this change. A test
