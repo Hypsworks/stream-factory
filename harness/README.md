@@ -77,8 +77,8 @@ python3 app.py --help
 Each line is a command (10 at most, 2 minutes each), run on a throwaway duplicate of the branch with no
 keys, GitHub sign-in or network (so no calls to Claude yet); `gh` and `git push` only write down what
 would be sent. The Verifier judges the results. If that part changes after approval, you are asked first.
-This needs Linux with `unshare` and `setpriv`, else nothing is run. Known limit: the network block does
-not cover the channel from WSL or a virtual machine to its host, so nothing is run there either.
+This needs Linux with `unshare`, `setpriv` and seccomp on x86-64 or ARM64, else nothing is run. Seccomp
+closes the channel from WSL or a virtual machine to its host (vsock); 32-bit programs are stopped.
 
 If main has moved since a branch started, the approved work is also combined with the newest main in the
 review's temporary copy and checked there; a conflict or a new failure goes back to the Builder, while a

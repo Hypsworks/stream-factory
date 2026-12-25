@@ -1,10 +1,10 @@
 """Runs the commands under an issue's `## Try it` heading in Linux namespaces, walled off."""
 import hashlib
 import os
-import platform
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -15,8 +15,33 @@ SECONDS = 120  # for one command
 MAX_COMMANDS = 10
 STARTED = "factory: protected"  # printed only once every protection is in place
 SENT = "factory: would have been sent"
-# WSL and virtual machines can reach their host over a channel (vsock) that a network namespace doesn't cut.
-HOST_CHANNEL = "microsoft" in platform.release().lower() or os.path.exists("/dev/vsock")
+# WSL and virtual machines can reach their host over a channel (vsock) that a network namespace doesn't cut, so a
+# seccomp filter, inherited by every program started later, is set before the sandbox and then runs it. It refuses
+# vsock sockets and io_uring (which can open sockets unseen by the filter), and kills programs that use the other
+# system call numbers of the machine (32-bit, x32). If it can't be set, this fails and nothing runs.
+GUARD = r"""
+import ctypes, os, platform, signal, struct, sys
+arch, socket, socketpair = {"x86_64": (0xC000003E, 41, 53), "aarch64": (0xC00000B7, 198, 199)}[platform.machine()]
+LOAD, IS, AT_LEAST, RETURN = 0x20, 0x15, 0x35, 0x06
+ALLOW, REFUSE, KILL = 0x7FFF0000, 0x00050000, 0x80000000
+rules = [(LOAD, 0, 0, 4), (IS, 1, 0, arch), (RETURN, 0, 0, KILL),
+         (LOAD, 0, 0, 0), (AT_LEAST, 0, 1, 0x40000000), (RETURN, 0, 0, KILL),
+         (IS, 0, 1, 425), (RETURN, 0, 0, REFUSE | 38),  # io_uring_setup: "not there"
+         (IS, 2, 0, socket), (IS, 1, 0, socketpair), (RETURN, 0, 0, ALLOW),
+         (LOAD, 0, 0, 16), (IS, 0, 1, 40), (RETURN, 0, 0, REFUSE | 1), (RETURN, 0, 0, ALLOW)]  # 40 is AF_VSOCK
+code = ctypes.create_string_buffer(b"".join(struct.pack("HBBI", *rule) for rule in rules))
+class Program(ctypes.Structure):
+    _fields_ = [("length", ctypes.c_ushort), ("rules", ctypes.c_void_p)]
+program = Program(len(rules), ctypes.addressof(code))
+libc = ctypes.CDLL(None, use_errno=True)
+zero, one = ctypes.c_ulong(0), ctypes.c_ulong(1)
+# 38: no new privileges, which an ordinary user needs before 22: set a seccomp filter (mode 2)
+if libc.prctl(38, one, zero, zero, zero) or libc.prctl(22, ctypes.c_ulong(2), ctypes.byref(program), zero, zero):
+    sys.exit("the seccomp filter could not be set: " + os.strerror(ctypes.get_errno()))
+for name in (signal.SIGPIPE, signal.SIGXFSZ):
+    signal.signal(name, signal.SIG_DFL)  # Python ignores them, and programs would inherit that
+os.execvp(sys.argv[1], sys.argv[1:])
+"""
 STANDINS = {
     "gh": r"""#!/bin/sh
 all="$*"
@@ -128,8 +153,8 @@ def changed(issue, text: str) -> bool:
 def _execute(todo: list[str], scratch: Path) -> tuple[list[tuple[str, str, str]], str, str]:
     """(command, result, output) for each, what would have been sent, and why they could not run, or ""."""
     done, sent = [], ""
-    if HOST_CHANNEL or not shutil.which("unshare") or not shutil.which("setpriv"):
-        return done, sent, "It needs Linux with `unshare` and `setpriv`, not under WSL or with a channel to a host (/dev/vsock)."
+    if not shutil.which("unshare") or not shutil.which("setpriv"):
+        return done, sent, "It needs Linux with `unshare` and `setpriv`."
     work, root, tools = scratch / "work", scratch / "root", scratch / "bin"
     shutil.copytree(".", work, symlinks=True,
                     ignore=shutil.ignore_patterns(".git", "node_modules", ".harness", "config.env"))
@@ -146,7 +171,8 @@ def _execute(todo: list[str], scratch: Path) -> tuple[list[tuple[str, str, str]]
     for command in todo:
         started = time.monotonic()
         result = lib.run(["unshare", "--user", "--map-root-user", "--mount", "--net", "--ipc", "--pid", "--fork",
-                          "--kill-child", "sh", "-c", SANDBOX, "sh", str(root), str(work), str(tools),
+                          "--kill-child", sys.executable, "-I", "-c", GUARD,
+                          "sh", "-c", SANDBOX, "sh", str(root), str(work), str(tools),
                           modules, str(SECONDS), command], until_halted=True, env=env, stdin=subprocess.DEVNULL)
         marker, _, output = (result.stdout or "").partition("\n")
         if marker != STARTED:
