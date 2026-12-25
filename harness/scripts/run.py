@@ -94,10 +94,10 @@ def next_issue(state: str, only: str = "") -> str:
     One a person put first goes before the older ones."""
     listed = lib.run(["gh", "issue", "list", "--state", "open", "--label", f"state:{state}",
                       "--limit", "200", "--json", "number,body,labels"])
+    for issue in json.loads(listed.stdout or "[]") if state == "ready" and listed.returncode == 0 else []:
+        tryit.approve(str(issue["number"]), issue["body"])  # all of them, before one is chosen
     for issue in sorted(json.loads(listed.stdout or "[]") if listed.returncode == 0 else [], key=queue_order):
         number = str(issue["number"])
-        if state == "ready":
-            tryit.approve(number, issue["body"])
         if only and number != only:
             continue
         blockers = waiting_for(issue["body"]) if state == "ready" else []
@@ -188,9 +188,10 @@ def one_round(config: dict, only: str = "") -> int:
     if only or due("build", lib.cfg_int(config, "BUILD_INTERVAL_SECONDS")):
         tidy_merged()
         started = time.time()
+        ready = next_issue("ready", only)  # first: it records what every ready issue says
         worked =next_issue("in-review", only)
         if not resume_review(worked):
-            worked = next_issue("ready", only)
+            worked = ready
             # Captured (not streamed) like the old run.sh, which relied on
             # command substitution to grab build.sh's final printed line.
             code = run_build_stage(

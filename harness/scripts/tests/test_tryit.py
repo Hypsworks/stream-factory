@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-"""Tests for tryit.py (#140). The protected runs are real."""
 import json
 import os
 import shutil
@@ -33,9 +31,8 @@ class TryItTest(unittest.TestCase):
         (self.tmp / "file.txt").write_text("branch\n", encoding="utf-8")
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.tmp)
-        patcher = mock.patch.multiple(lib, HARNESS_DIR=self.tmp, log_event=mock.Mock(), is_halted=lambda: False)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        mock.patch.multiple(lib, HARNESS_DIR=self.tmp, log_event=mock.Mock(), is_halted=lambda: False).start()
+        self.addCleanup(mock.patch.stopall)
 
     def tried(self, *lines: str) -> str:
         material, report = tryit.run("140", issue(*lines), CONFIG)
@@ -107,11 +104,18 @@ class TryItTest(unittest.TestCase):
         tryit.approve("140", "Title\n\nText")
         self.assertTrue(tryit.changed("140", first))  # added after approval
 
-    def test_the_queue_remembers_the_text_of_a_waiting_issue(self):
-        listed = subprocess.CompletedProcess([], 0, json.dumps([{"number": 140, "body": issue("echo one")}]), "")
-        with mock.patch.object(lib, "run", return_value=listed), mock.patch.object(run, "waiting_for", return_value=["#1"]):
+    def test_every_ready_issue_is_recorded_before_one_is_chosen(self):
+        both = [{"number": n, "body": issue(f"echo {n}")} for n in (140, 141)]
+        listed = subprocess.CompletedProcess([], 0, json.dumps(both), "")
+        with mock.patch.multiple(lib, run=mock.Mock(return_value=listed), is_paused=mock.Mock(return_value=False),
+                                 daily_limit_reached=mock.Mock(return_value=False), set_last_run=mock.DEFAULT), \
+             mock.patch.multiple(run, run_stage=mock.Mock(return_value=listed), tidy_merged=mock.DEFAULT, resume_review=mock.DEFAULT), \
+             mock.patch.object(run.lessons, "learn"), mock.patch.object(run.stats, "ask_after_ten"):
+            run.one_round({}, "140")  # only the first is asked for, and a review is finished instead
+            listed.stdout = json.dumps([{"number": 141, "body": issue("echo edited")}])
             run.next_issue("ready")
-        self.assertFalse(tryit.changed("140", issue("echo one")))
+        self.assertFalse(tryit.changed("141", issue("echo 141")))
+        self.assertTrue(tryit.changed("141", issue("echo edited")))
 
 
 class ReviewTest(test_verify._MainPipelineTestBase):

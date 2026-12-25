@@ -1,6 +1,4 @@
 """Runs the commands under an issue's `## Try it` heading in Linux namespaces, walled off."""
-from __future__ import annotations
-
 import hashlib
 import os
 import platform
@@ -87,7 +85,6 @@ SECRET_RE = re.compile(
 
 
 def redact(text: str, config: dict) -> str:
-    """Take out anything that looks like a key, and the factory's own secrets."""
     for name, value in config.items():
         if value and re.search("KEY|TOKEN|SECRET|PASSWORD|WEBHOOK", name):
             text = text.replace(value, "[key removed]")
@@ -95,7 +92,6 @@ def redact(text: str, config: dict) -> str:
 
 
 def section(text: str) -> str:
-    """The `## Try it` part, up to the next heading that isn't inside a code block."""
     found, fence, inside = [], "", False
     for line in text.replace("\r\n", "\n").split("\n"):
         if not fence and re.match(r"#{1,2}\s", line):
@@ -120,13 +116,11 @@ def _mark(text: str) -> str:
 
 
 def approve(issue, body: str) -> None:
-    """Remember the part as it is when the work is first seen approved."""
     if str(issue) not in lib.marks():
         lib.keep_mark(issue, _mark(body))
 
 
 def changed(issue, text: str) -> bool:
-    """Whether the part is not what was approved. Without a record, any part counts as changed."""
     mark = lib.marks().get(str(issue))
     return bool(section(text)) if mark is None else mark != _mark(text)
 
@@ -168,11 +162,9 @@ def _execute(todo: list[str], scratch: Path) -> tuple[list[tuple[str, str, str]]
 
 
 def run(issue, issue_text: str, config: dict) -> tuple[str, str]:
-    """Try the change out. Returns the material for the reviewer and the report's part."""
     todo = commands(section(issue_text))
     if not todo:
-        said = "The `## Try it` part has no command in a code block." if section(issue_text) else "The issue had no `## Try it`."
-        return "", said
+        return "", "The `## Try it` part has no command in a code block." if section(issue_text) else "The issue had no `## Try it`."
     with tempfile.TemporaryDirectory(prefix="factory-try-") as scratch:
         try:
             done, sent, problem = _execute(todo[:MAX_COMMANDS], Path(scratch))
