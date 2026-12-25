@@ -378,6 +378,25 @@ def pre_fix_test_output(base: str, branch: str, test_files: list[str]) -> str:
     return "\n".join(chunks)
 
 
+def ask_reviewer(issue, branch: str, base: str, issue_text: str, test_output: str, material: str,
+                 pictures: dict[str, bytes], config: dict, template: str = "", model: str = ""):
+    """The Verifier's answer on the checked-out branch, and what Jev said first. Also used by review_test.py."""
+    pre_fix_output = pre_fix_test_output(base, branch, changed_test_files(base, branch))
+    doubts, about_tests = ask_jev(issue, base, branch, issue_text, config.get("TYPESAFE_API_KEY", ""))
+    values = {
+        "ISSUE_NUMBER": str(issue), "BRANCH_NAME": branch, "BASE": base, "ISSUE_TEXT": issue_text,
+        "TEST_OUTPUT": test_output, "PRE_FIX_TEST_OUTPUT": pre_fix_output, "GATE_RESULT": "PASS", "TRIED": material,
+        "DOUBTS": "\n".join(f"- {point}" for point in doubts or []) or "none",
+        "SCREENSHOTS": ", ".join(f"{SCREENSHOT_DIR}/{name}" for name in pictures) or "none",
+    }
+    template = template or PROMPTS_DIR.joinpath("verifier.md").read_text(encoding="utf-8")
+    verdict = lib.run_claude(
+        render(template, values), "Bash(git diff:*),Bash(git log:*),Bash(git show:*),Read,Grep,Glob",
+        "verify", issue, model=model,
+    )
+    return verdict, doubts, about_tests
+
+
 @contextlib.contextmanager
 def review_lock(branch: str):
     """Held while a review of this branch runs. Yields True when no other one does.
@@ -468,25 +487,7 @@ def review(alone: bool) -> int:
             unapproved = tryit.changed(issue, issue_text)
         if gate_passed and tests_passed and check_code == 0 and not unapproved:
             material, tried = tryit.run(issue, issue_text, config)
-            pre_fix_output = pre_fix_test_output(base, branch, changed_test_files(base, branch))
-            doubts, about_tests = ask_jev(issue, base, branch, issue_text, config.get("TYPESAFE_API_KEY", ""))
-            values = {
-                "ISSUE_NUMBER": str(issue),
-                "BRANCH_NAME": branch,
-                "BASE": base,
-                "ISSUE_TEXT": issue_text,
-                "TEST_OUTPUT": test_output,
-                "PRE_FIX_TEST_OUTPUT": pre_fix_output,
-                "GATE_RESULT": "PASS",
-                "TRIED": material,
-                "DOUBTS": "\n".join(f"- {point}" for point in doubts or []) or "none",
-                "SCREENSHOTS": ", ".join(f"{SCREENSHOT_DIR}/{name}" for name in pictures) or "none",
-            }
-            template = PROMPTS_DIR.joinpath("verifier.md").read_text(encoding="utf-8")
-            verdict = lib.run_claude(
-                render(template, values), "Bash(git diff:*),Bash(git log:*),Bash(git show:*),Read,Grep,Glob",
-                "verify", issue,
-            )
+            verdict, doubts, about_tests = ask_reviewer(issue, branch, base, issue_text, test_output, material, pictures, config)
             # Last, because it breaks the files in this copy.
             if verdict.returncode == 0 and approved(verdict.stdout):
                 proved = run_prove()
