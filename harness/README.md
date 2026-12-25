@@ -35,6 +35,13 @@ an instruction, not a lock: the gate blocks deleting a committed forbidden file,
 but can't see a file git never committed. If you set `BUILDER_TOOLS` yourself,
 include `Bash(git rm:*)`.
 
+An agent that may change files can do that only inside the project folder it works
+in, and never in `.harness/` there. A `Write` or `Edit` without a path in
+`BUILDER_TOOLS` is limited the same way; an entry with a path stays as you wrote it
+(outside `.harness/`), and only `Edit(path)` has an effect, not `Write(path)`. Reading is
+not limited. **This is no sandbox**: a test command runs any code the agent wrote,
+with the rights of the factory's user, and so can other commands you allow.
+
 If the target repo's `package.json` has a `check` script, it runs on the changed
 files after the tests. Exit code 1 sends the work back to the Builder, anything
 else but 0 stops for a person. PNGs it saves in `$SCREENSHOTS` are shown to the
