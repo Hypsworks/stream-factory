@@ -84,10 +84,10 @@ If main has moved since a branch started, the approved work is also combined wit
 review's temporary copy and checked there; a conflict or a new failure goes back to the Builder, while a
 main that fails by itself or can't be fetched stops for a person.
 
-A command under `## Try it` can call `claude -p` (3 per run, 90 seconds each, within the command's 2 minutes), also
-behind that filter. The factory makes the call outside, counts it for the daily limit and logs its cost. It gets the
-Builder's `Read`, `Glob`, `Grep`, `Edit` and `Write` at most (asking for more is refused) and sees only the
-system and the run's copy. The login stays outside: the factory adds it to requests, unless it expires within 5 minutes.
+A command under `## Try it` can call `claude -p` from the top of the copy (3 per run, 90 seconds each, within its 2
+minutes), behind that filter. The factory makes the call, counts it for the daily limit and logs its cost. It gets at most the
+Builder's `Read`, `Glob`, `Grep`, `Edit` and `Write` (more is refused), keeps your deny rules and sees only the system and
+the run's copy. The login stays outside: the factory adds it to requests, unless it expires within 5 minutes.
 
 Agents run without your personal Claude settings: no plugins, no claude.ai
 connectors and no MCP servers. The target repo's own `CLAUDE.md` still applies.

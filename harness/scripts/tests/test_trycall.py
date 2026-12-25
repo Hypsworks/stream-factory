@@ -15,7 +15,6 @@ import lib  # noqa: E402
 import test_tryit  # noqa: E402
 import tryit  # noqa: E402
 
-# Says what it was given and what it could read, and asks the "API" with what it signs in with.
 FAKE_CLAUDE = r"""#!/usr/bin/python3
 import json, os, socket, sys, urllib.request
 def read(path):
@@ -38,7 +37,7 @@ class CallTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         fake, self.login = Path(folder.name, "bin", "claude"), Path(folder.name, ".credentials.json")
         fake.parent.mkdir()
-        fake.write_text(FAKE_CLAUDE.replace("LOGIN", str(self.login)), encoding="utf-8")
+        fake.write_text(FAKE_CLAUDE.replace("LOGIN", str(self.login)))
         fake.chmod(0o755)
         self.sign_in(3600)
         self.seen, self.count = [], 0
@@ -58,7 +57,7 @@ class CallTest(unittest.TestCase):
 
     def sign_in(self, seconds: int) -> None:
         saved = {"accessToken": "made-up-access", "refreshToken": "made-up", "expiresAt": (time.time() + seconds) * 1000}
-        self.login.write_text(json.dumps({"claudeAiOauth": saved}), encoding="utf-8")
+        self.login.write_text(json.dumps({"claudeAiOauth": saved}))
 
     def tried(self, *lines: str, limit: int = 100, **config: str) -> str:
         material = tryit.run("152", test_tryit.issue(*lines), {"MAX_DAILY_CLAUDE_CALLS": str(limit), **config})[0]
@@ -70,8 +69,7 @@ class CallTest(unittest.TestCase):
         before = self.login.read_bytes()
         out = self.tried(f"ln -s {self.login} to-login; claude -p 'say hi' --allowedTools Read,Edit & "
                          "ln -s /proc/self/environ to-environ; wait", "cat made.txt; python3 -c 'import socket as s; s.socket(40)'",
-                         # a link left for the factory to follow is not read
-                         f"ln -s {self.login} /factory-calls/x.args; touch /factory-calls/x.{{stdin,ready}}; sleep 1")
+                         f"ln -s {self.login} /factory-calls/x.args; touch /factory-calls/x.{{stdin,ready}}; sleep 1")  # not followed
         for expected in ("tools: Read, Glob, Grep, Edit [answered]\nAsked: say hi",
                          " | branch\n | FileNotFoundError | ",  # the copy is read, the login through a link is not
                          " | PermissionError | api got Bearer [key removed]",  # Claude is filtered too
@@ -93,7 +91,12 @@ class CallTest(unittest.TestCase):
                          "claude -p c --dangerously-skip-permissions", BUILDER_TOOLS="Read,Bash(cat:*)")
         for why in ("it asks for Bash(cat:*)", "it asks for Write", "unrecognized arguments"):
             self.assertIn(why, out)
-        self.assertEqual(self.count, 2)
+        out = self.tried("claude -p d --allowedTools Edit --disallowedTools 'Read(./secret.txt)' 'Write(./keep.txt)'",
+                         "claude -p e --disallowedTools 'Grep(./secret.txt)'", "mkdir sub; cd sub; claude -p f")
+        self.assertIn("--disallowedTools Read(//proc/**),Read(./secret.txt),Edit(./keep.txt) ", out)
+        self.assertIn("refused: --disallowedTools Grep(./secret.txt) can't be enforced", out)
+        self.assertIn("refused: it must be made from the top of the copy", out)
+        self.assertEqual(self.count, 3)
 
     def test_refusals_the_daily_limit_and_a_fourth_call(self):
         self.sign_in(200)

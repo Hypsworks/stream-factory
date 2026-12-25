@@ -23,9 +23,8 @@ import lib
 SECONDS = 120  # for one command
 MAX_CALLS = 3  # to Claude, in one run
 CALL_SECONDS = 90  # for one of them; less than a command's time, which it is part of
-# Claude Code keeps these inside its folder. A shell or the web it can't, so those are never given.
 READ_TOOLS = ("Read", "Glob", "Grep")
-FILE_TOOLS = (*READ_TOOLS, "Edit", "Write")
+FILE_TOOLS = (*READ_TOOLS, "Edit", "Write")  # Claude Code keeps only these inside its folder, not a shell or the web
 MAX_COMMANDS = 10
 STARTED = "factory: protected"  # printed only once every protection is in place
 SENT = "factory: would have been sent"
@@ -79,7 +78,7 @@ exec /usr/bin/git "$@"
 """,
     "claude": r"""#!/bin/sh
 id=$(mktemp /factory-calls/XXXXXX) || exit 1
-printf '%s\0' "$@" >"$id.args"; cat >"$id.stdin"; : >"$id.ready"
+printf '%s\0' "$(pwd -P)" "$@" >"$id.args"; cat >"$id.stdin"; : >"$id.ready"
 until [ -s "$id.done" ]; do sleep 0.2; done
 cat "$id.out"; exit "$(cat "$id.done")"
 """}
@@ -186,8 +185,8 @@ for _names in (["--tools"], ["--allowedTools", "--allowed-tools"], ["--disallowe
 OPTIONS.add_argument("prompt", nargs="*")
 
 
-def _tools(asked: argparse.Namespace, builder: str) -> list[str]:
-    """What the real claude would have, if the Builder has it too. Asking by name for more refuses the call."""
+def _tools(asked: argparse.Namespace, builder: str) -> tuple[list[str], list[str]]:
+    """(The real claude's tools that the Builder has too, the change's deny rules). Asking for more by name refuses."""
     def entries(values) -> list[str]:  # "Read(./**)" is the same as "Read": every tool stays inside the folder
         return [entry.removesuffix("(./**)") for entry in lib._TOOL_RE.findall(" ".join(values or []))]
 
@@ -197,12 +196,14 @@ def _tools(asked: argparse.Namespace, builder: str) -> list[str]:
     named = entries(asked.tools) + entries(asked.allowedTools)
     more = [entry for entry in named if entry not in has or entry not in FILE_TOOLS]
     if more:
-        raise ValueError(f"it asks for {', '.join(more)}. A call gets at most those of {', '.join(FILE_TOOLS)} "
-                         "that the Builder has: this machine can't keep other tools inside the copy")
-    # Without --tools, claude can read its folder, whatever --allowedTools says.
-    given = entries(asked.tools) if asked.tools is not None else [*READ_TOOLS, *named]
-    denied = entries(asked.disallowedTools)
-    return [tool for tool in dict.fromkeys(given) if tool in has and tool not in denied]
+        raise ValueError(f"it asks for {', '.join(more)}. A call gets at most the Builder's {', '.join(FILE_TOOLS)}")
+    given = entries(asked.tools) if asked.tools is not None else [*READ_TOOLS, *named]  # no --tools: it can still read
+    denied = lib._TOOL_RE.findall(text := " ".join(asked.disallowedTools or []))
+    # Claude Code checks a path only in Read and Edit rules. Edit covers every tool that changes files.
+    rules = [re.sub(r"^(Write|MultiEdit|NotebookEdit)\(", "Edit(", rule) for rule in denied]
+    if re.sub(r"[\s,]", "", lib._TOOL_RE.sub("", text)) or any(r.startswith(("Glob(", "Grep(")) for r in rules):
+        raise ValueError(f"--disallowedTools {text} can't be enforced")
+    return [tool for tool in dict.fromkeys(given) if tool in has and tool not in denied], rules
 
 
 def _read(path: Path) -> str:  # the commands write these files: a link or a pipe put there must not be followed
@@ -233,8 +234,7 @@ class _Relay(http.server.BaseHTTPRequestHandler):  # adds the real login outside
         if self.headers.get(header) != expected or not self.path.startswith("/"):
             return self.send_error(401)
         body = self.rfile.read(int(self.headers.get("content-length") or 0))
-        dropped = ("host", "content-length", "connection", "accept-encoding", "authorization", "x-api-key")
-        sent = {name: value for name, value in self.headers.items() if name.lower() not in dropped}
+        sent = {n: v for n, v in self.headers.items() if n.lower() not in ("host", "content-length", "connection", "accept-encoding", "authorization", "x-api-key")}
         request = urllib.request.Request(self.server.upstream + self.path, body, {**sent, header: real})
         try:
             reply = urllib.request.urlopen(request, timeout=CALL_SECONDS)
@@ -260,15 +260,15 @@ class _Calls:
             for ready in (self.scratch / "calls").glob("*.ready"):
                 try:
                     ready.unlink()
-                    args = _read(ready.with_suffix(".args")).split("\0")[:-1]
-                    code, text = self.answer(args, _read(ready.with_suffix(".stdin")))
+                    folder, *args = _read(ready.with_suffix(".args")).split("\0")[:-1] or [""]
+                    code, text = self.answer(args, _read(ready.with_suffix(".stdin")), folder)
                     for suffix, content in ((".out", text), (".done", code)):
                         with open(ready.with_suffix(suffix), "x", encoding="utf-8") as file:  # "x": never through a link
                             file.write(f"{content}\n")
                 except OSError as error:
                     lib.log_event("try_it_call", self.issue, {"outcome": f"failed: {type(error).__name__}"})
 
-    def answer(self, argv: list[str], stdin: str) -> tuple[int, str]:
+    def answer(self, argv: list[str], stdin: str, folder: str = "/work") -> tuple[int, str]:
         record = {"asked": " ".join(argv), "tools": "none given", "outcome": "refused", "answer": ""}
         self.records.append(record)
         asked = None
@@ -276,15 +276,16 @@ class _Calls:
             if len(self.records) > MAX_CALLS:
                 raise ValueError(f"only {MAX_CALLS} calls to Claude are allowed in one run")
             asked = OPTIONS.parse_intermixed_args(argv)
+            if folder != "/work":  # Claude runs there, so elsewhere its folder and relative rules would differ
+                raise ValueError("it must be made from the top of the copy")
             prompt = "\n\n".join([*asked.prompt, stdin.replace("\0", "")]).strip()
-            system = [f"{option}={value}" for option, value in (("--system-prompt", asked.system_prompt),
-                      ("--append-system-prompt", asked.append_system_prompt)) if value is not None]
+            system = [f"--{name.replace('_', '-')}={value}" for name in ("system_prompt", "append_system_prompt") if (value := getattr(asked, name)) is not None]
             record["asked"] = "\n".join([*system, prompt])
-            tools = _tools(asked, self.config.get("BUILDER_TOOLS", build.DEFAULT_TOOLS))
+            tools, denied = _tools(asked, self.config.get("BUILDER_TOOLS", build.DEFAULT_TOOLS))
             record["tools"] = ", ".join(tools) or "none"
             if not prompt:
                 raise ValueError("it has no prompt")
-            code, text, record["outcome"] = self.call(prompt, tools, system)
+            code, text, record["outcome"] = self.call(prompt, tools, system, denied)
         except (ValueError, OSError) as error:
             code, text = 1, f"factory: call to Claude refused: {error}"
         record["answer"] = text
@@ -293,7 +294,7 @@ class _Calls:
             text = json.dumps({"type": "result", "is_error": code != 0, "result": text})
         return code, text
 
-    def call(self, prompt: str, tools: list[str], system: list[str]) -> tuple[int, str, str]:
+    def call(self, prompt: str, tools: list[str], system: list[str], denied: list[str]) -> tuple[int, str, str]:
         lib.reset_daily_counters_if_new_day()
         if lib.is_halted() or lib.is_paused():
             raise ValueError("the factory is stopped or pausing after a usage limit")
@@ -306,25 +307,21 @@ class _Calls:
         for part in ("root", "calls", "tools"):
             (folder / part).mkdir(parents=True, exist_ok=True)
         rules = [r for r, of in (("Read(./**)", READ_TOOLS), ("Edit(./**)", ("Edit", "Write"))) if set(of) & set(tools)]
-        command = shlex.join([  # the space: a prompt must not be read as an option
+        command = shlex.join([  # walled like a command, but with the network; a prompt must not be read as an option
             str(claude), "-p", " " + prompt if prompt.startswith("-") else prompt, "--tools", ",".join(tools),
-            *(["--allowedTools", ",".join(rules)] if rules else []), "--disallowedTools", "Read(//proc/**)",
+            *(["--allowedTools", ",".join(rules)] if rules else []), "--disallowedTools", ",".join(["Read(//proc/**)", *denied]),
             "--setting-sources", "user", "--strict-mcp-config", *system, "--output-format", "json",
             *(["--model", self.config["CLAUDE_MODEL"]] if self.config.get("CLAUDE_MODEL") else [])])
-        # The same walls as for a command, but with the network, which it needs to reach the relay.
-        wall = ["unshare", "--user", "--map-root-user", "--mount", "--ipc", "--pid", "--fork",
-                "--kill-child", sys.executable, "-I", "-c", GUARD,
+        wall = ["unshare", "--user", "--map-root-user", "--mount", "--ipc", "--pid", "--fork", "--kill-child", sys.executable, "-I", "-c", GUARD,
                 "sh", "-c", SANDBOX, "sh", str(folder / "root"), str(self.scratch / "work"), str(folder / "tools"),
                 "" if str(claude).startswith("/usr/") else str(claude.parent), str(CALL_SECONDS), command]
         stand_in = secrets.token_hex(16)  # all Claude ever has, and only the relay of this call takes it
         header, kind = ("x-api-key", "") if name == "ANTHROPIC_API_KEY" else ("authorization", "Bearer ")
         relay = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Relay)
-        relay.login = (header, kind + stand_in, kind + real)
-        relay.upstream = os.environ.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com"
+        relay.login, relay.upstream = (header, kind + stand_in, kind + real), os.environ.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com"
         threading.Thread(target=relay.serve_forever, daemon=True).start()
         env = {"PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/tmp", "LANG": "C.UTF-8", name: stand_in,
-               "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{relay.server_port}",
-               "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+               "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{relay.server_port}", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
         started = time.monotonic()
         try:
             result = lib.run(wall, until_halted=True, env=env, stdin=subprocess.DEVNULL)
