@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for `factory update`, run on a throwaway folder with stand-ins for systemctl, curl, pgrep and sleep."""
+"""Tests for `factory update` and `factory back`, run on a throwaway folder with stand-ins for systemctl, curl, pgrep and sleep."""
 from __future__ import annotations
 
 import os
@@ -66,8 +66,11 @@ class FactoryUpdateTest(unittest.TestCase):
                 (source / name).write_text(text, encoding="utf-8")
             with tarfile.open(self.t / "main.tar.gz", "w:gz") as tar:
                 tar.add(source.parent, "stream-factory-main")
+        return self.run_command("update")
+
+    def run_command(self, name):
         env = {**os.environ, "T": str(self.t), "PATH": f"{self.t / 'bin'}:{os.environ['PATH']}"}
-        return subprocess.run(["bash", str(self.t / "sbin" / "factory"), "update"], env=env, capture_output=True,
+        return subprocess.run(["bash", str(self.t / "sbin" / "factory"), name], env=env, capture_output=True,
                               text=True, timeout=60)
 
     def version(self):
@@ -89,6 +92,37 @@ class FactoryUpdateTest(unittest.TestCase):
         self.assertEqual((self.t / "units" / "stream-factory.service").read_text(encoding="utf-8"), "new unit")
         self.assertEqual((self.t / "units" / "stream-factory-page.service").read_text(encoding="utf-8"), "page unit")
         self.assertEqual((self.t / "home" / "previous" / "scripts" / "run.py").read_text(encoding="utf-8"), "old")
+        self.assert_settings_kept()
+
+    def test_back_returns_to_the_version_before_with_todays_settings_and_again_undoes_it(self):
+        self.update()
+        (self.harness / "config.env").write_text("MINE=2", encoding="utf-8")
+        (self.harness / "repos" / "site.env").rename(self.harness / "repos" / "other.env")
+        (self.t / "jobs").write_text("2", encoding="utf-8")
+        for expected in ("old", "new"):
+            done = self.run_command("back")
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn("Went back.", done.stdout)
+            self.assertIn("The factory is ON", done.stdout)
+            self.assertEqual(self.version(), expected)
+            self.assertEqual((self.harness / "config.env").read_text(encoding="utf-8"), "MINE=2")
+            self.assertEqual([file.name for file in (self.harness / "repos").iterdir()], ["other.env"])
+        self.assertNotIn("stopped too early", (self.t / "calls").read_text(encoding="utf-8"))
+
+    def test_back_to_a_version_that_does_not_start_keeps_this_one(self):
+        self.update()
+        (self.t / "home" / "previous" / "scripts" / "run.py").write_text("broken", encoding="utf-8")
+        done = self.run_command("back")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("did not start", done.stdout)
+        self.assertEqual(self.version(), "new")
+
+    def test_back_without_an_earlier_version_changes_nothing(self):
+        done = self.run_command("back")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("no earlier version", done.stdout)
+        self.assertEqual(self.version(), "old")
+        self.assertFalse((self.t / "calls").exists())
         self.assert_settings_kept()
 
     def test_a_version_that_does_not_start_is_replaced_by_the_previous_one(self):

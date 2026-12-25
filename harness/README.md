@@ -185,7 +185,7 @@ anything else. After 40 minutes it gives up through `halt.lock`. On Linux and
 macOS a second run from the same folder is refused.
 
 ## Keep it running (Linux with systemd)
-`service/` has a systemd unit and a small `factory on|off|status|update` command. Check
+`service/` has a systemd unit and a small `factory on|off|status|update|back` command. Check
 the user and the paths in both, then as root:
 ```bash
 cp service/stream-factory.service /etc/systemd/system/ && cp service/factory /usr/local/bin/
@@ -205,6 +205,10 @@ refused. One agent or test run may take 30 minutes at most.
 job, keeps `config.env` and `repos/`, and keeps the version before it in
 `/opt/test-harness/previous`. If the new version stops within 20 seconds, it puts
 the previous one back and says so. If the factory was off, it stays off.
+
+`factory back` returns to that previous version in the same careful way, for an update that starts but works
+badly. Your settings stay as they are now. Doing it again returns to the newer one. Work the factory already
+merged is not undone.
 
 ### See what it does
 `service/stream-factory-page.service` serves a page on http://localhost:8791: what it is
