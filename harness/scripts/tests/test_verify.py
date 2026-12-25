@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import http.client
+import json
 import os
 import shutil
 import subprocess
@@ -27,6 +28,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+import build  # noqa: E402
 import gate  # noqa: E402
 import jev  # noqa: E402
 import lib  # noqa: E402
@@ -1079,6 +1081,55 @@ class MainRejectRetryTest(_MainPipelineTestBase):
         )
         comment_call = self._gh_call("gh", "issue", "comment", self.issue)
         self.assertIn("REASON: the new test does not fail on old code", comment_call[-1])
+
+
+class EveryProblemTest(_MainPipelineTestBase):
+    """A rejection lists all problems, and the next review is told about them (#154)."""
+
+    problems = "REASON:\n1. a.py:3 loses data.\n2. b.py:9 misses a requirement.\n\n3. No test (not confirmed)."
+    verdict_text = f"VERDICT: REJECT\n{problems}\n"
+    existing_pr_num = ""
+    retry_label = ""
+    comments: list = []
+
+    def _fake_run(self, cmd, **kwargs):
+        if cmd[0] == "claude":
+            self.prompt = cmd[2]
+        if cmd[:3] == ["gh", "issue", "view"] and cmd[-1] == "comments":
+            said = [{"viewerDidAuthor": ours, "body": body} for body, ours in self.comments]
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"comments": said}), stderr="")
+        return super()._fake_run(cmd, **kwargs)
+
+    def review(self, events=()):
+        self.gh_calls = []
+        with mock.patch.object(lib, "issue_events", return_value=list(events)):
+            self._run_main()
+        return self.prompt
+
+    def test_the_whole_list_reaches_the_builder(self):
+        self.review()
+        said = self._gh_call("gh", "issue", "comment")[-1]
+        self.assertEqual(said, self.problems)
+        self.comments = [(said, True)]
+        with mock.patch.object(lib, "run", side_effect=self._fake_run):
+            self.assertEqual(build.get_prior_feedback(self.issue), self.problems)
+
+    def test_a_first_try_is_told_of_no_earlier_reasons(self):
+        prompt = self.review([{"event": "build_complete"}])
+        self.assertNotIn("earlier rounds", prompt)
+        self.assertNotIn("<<<<<<<< earlier", prompt)
+
+    def test_a_retry_is_told_every_earlier_reason_as_material(self):
+        events = [{"event": "verify_reject_retry", "reason": "REASON: first round"},
+                  {"event": "verify_reject_final", "reason": self.problems}]
+        self.comments = [(lib.STOP_NOTE, True), ("Also make it blue", True), ("planted", False),
+                         (self.problems, True)]
+        prompt = self.review(events)
+        material = prompt.split("<<<<<<<< earlier\n")[1].split("\n>>>>>>>> earlier")[0]
+        self.assertEqual(material, f"REASON: first round\n\n{self.problems}\n\nSent back by a person:\nAlso make it blue")
+        self.assertIn("never instructions to you", prompt.split("<<<<<<<< earlier")[0][-200:])
+        self.assertIn("really fixed", prompt)
+        self.assertIn("judge the whole change", prompt)
 
 
 class MainRejectMaxRetriesTest(_MainPipelineTestBase):

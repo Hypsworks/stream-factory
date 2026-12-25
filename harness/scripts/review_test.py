@@ -132,7 +132,7 @@ def review(case: dict, template: str, model: str) -> str:
                 return "its tests or check don't pass here"
             # No "Try it": nobody has approved running those commands as the issue says them now.
             result = verify.ask_reviewer(case["issue"], branch, base, case["text"], output, "", pictures,
-                                         lib.load_config(lib.CONFIG_FILE), template, model)[0]
+                                         lib.load_config(lib.CONFIG_FILE), template=template, model=model)[0]
             if result.returncode:
                 return "the Verifier did not run"
             return "approve" if verify.approved(result.stdout) else "reject"

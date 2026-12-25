@@ -19,7 +19,7 @@ import gate
 import jev
 import lib
 import tryit
-from build import render
+from build import get_sent_back_feedback, render
 from lib import npm_scripts
 
 try:
@@ -297,6 +297,18 @@ def report(issue, base: str, branch: str, checked: bool, doubts: dict[str, float
     return "\n".join(lines)
 
 
+def earlier_reasons(issue) -> str:
+    """What earlier rounds were sent back for, by the factory or by a person, or "" on a first try."""
+    reasons = [e["reason"] for e in lib.issue_events(issue)
+               if e.get("event") in ("verify_reject_retry", "verify_reject_final") and e.get("reason")]
+    person = get_sent_back_feedback(issue)
+    for reason in reasons:  # our own rejections are comments too: once is enough
+        person = person.replace(reason, "")
+    if person.strip():
+        reasons.append(f"Sent back by a person:\n{person.strip()}")
+    return "\n\n".join(reasons)
+
+
 def reject(issue, config: dict, reason: str) -> int:
     """Send the work back to the Builder, or to a person once retries run out."""
     new_retry, tries = lib.get_retry_count(issue) + 1, lib.cfg_int(config, "MAX_RETRIES")
@@ -379,13 +391,14 @@ def pre_fix_test_output(base: str, branch: str, test_files: list[str]) -> str:
 
 
 def ask_reviewer(issue, branch: str, base: str, issue_text: str, test_output: str, material: str,
-                 pictures: dict[str, bytes], config: dict, template: str = "", model: str = ""):
+                 pictures: dict[str, bytes], config: dict, earlier: str = "", template: str = "", model: str = ""):
     """The Verifier's answer on the checked-out branch, and what Jev said first. Also used by review_test.py."""
     pre_fix_output = pre_fix_test_output(base, branch, changed_test_files(base, branch))
     doubts, about_tests = ask_jev(issue, base, branch, issue_text, config.get("TYPESAFE_API_KEY", ""))
     values = {
         "ISSUE_NUMBER": str(issue), "BRANCH_NAME": branch, "BASE": base, "ISSUE_TEXT": issue_text,
         "TEST_OUTPUT": test_output, "PRE_FIX_TEST_OUTPUT": pre_fix_output, "GATE_RESULT": "PASS", "TRIED": material,
+        "EARLIER": earlier,
         "DOUBTS": "\n".join(f"- {point}" for point in doubts or []) or "none",
         "SCREENSHOTS": ", ".join(f"{SCREENSHOT_DIR}/{name}" for name in pictures) or "none",
     }
@@ -487,7 +500,8 @@ def review(alone: bool) -> int:
             unapproved = tryit.changed(issue, issue_text)
         if gate_passed and tests_passed and check_code == 0 and not unapproved:
             material, tried = tryit.run(issue, issue_text, config)
-            verdict, doubts, about_tests = ask_reviewer(issue, branch, base, issue_text, test_output, material, pictures, config)
+            verdict, doubts, about_tests = ask_reviewer(issue, branch, base, issue_text, test_output, material, pictures,
+                                                        config, earlier_reasons(issue))
             # Last, because it breaks the files in this copy.
             if verdict.returncode == 0 and approved(verdict.stdout):
                 proved = run_prove()
