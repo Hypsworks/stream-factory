@@ -5,6 +5,8 @@ elsewhere. The Builder can run
 tests, so it can run any code it writes: use a throwaway machine or container,
 and a repo you can afford to break.
 
+**Something went wrong?** [TAKEOVER.md](TAKEOVER.md): stop it and take over.
+
 Five agents (Scanner, Triager, Builder, Verifier, Tuner) + one deterministic gate +
 one Overseer circuit breaker, coordinated through GitHub Issue labels.
 
@@ -353,12 +355,6 @@ already queued, take `state:ready` off as well.
   `cost_usd` (Claude Code's estimate at API prices). Calls killed by
   `halt.lock` report no cost.
 - `.harness/state.json` — running counters (daily cost, backlog size, etc).
-
-## Stopping it
-Create `.harness/halt.lock` in the folder you started it from (`touch .harness/halt.lock`).
-A running agent is killed within about a second, and nothing is pushed or
-merged after that, apart from a merge already being sent to GitHub. Delete the file and start `run.py` again to
-pick up where it left off.
 
 ## Exit conditions (see config.env)
 - `MAX_RETRIES` per issue before `state:needs-human`, counting send-backs by the
