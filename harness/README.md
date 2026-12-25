@@ -217,6 +217,18 @@ repo and kind of work. On an issue's own page you can approve, hold, send back, 
 close it, or put it first in its repo's queue (label `queue:first`). There is a form for
 new issues, too. All of that happens on GitHub, with the factory's sign-in.
 
+**Undo this change.** The page of an issue whose pull request was merged, by you or by the
+factory, has this button. Tick the box and press it: it opens a pull request (branch
+`undo/pr-<number>`) that takes exactly that change back out of the newest `main`, whether it
+was merged by squash, merge commit or rebase. Nothing changes until you merge that pull
+request on GitHub. It works in a temporary copy, so a running job is not disturbed. If later
+work touched the same lines, nothing is pushed and the page names the files that clash. Pressing
+again shows the pull request that is there; if you closed it without merging, you can make a
+new one. An undo does not bring back data, and does not undo database changes, uploads or
+settings made outside the project. The pull request names the changed files that look like
+database changes, going by their names only. It does not go back to an earlier version of the
+factory itself: `factory back` does that.
+
 It needs the settings files of "Several repos" below, and `factory update` keeps it up to
 date. It has no login of its own, and whoever opens it can do all of the above, so only
 this computer can. To reach it from elsewhere, put
