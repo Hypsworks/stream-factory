@@ -173,7 +173,7 @@ class ProjectRunTest(unittest.TestCase):
 
     def test_no_internet_but_a_local_server_works(self):
         _, out, _ = self.run_code(
-            "import socket\nserver = socket.create_server(('127.0.0.1', 0))\nsocket.create_connection(server.getsockname(), 5)\n"
+            "import socket\nserver = socket.create_server(('127.0.0.1', 0))\nsocket.create_connection(('localhost', server.getsockname()[1]), 5)\n"
             "print('served', flush=True)\nsocket.create_connection(('1.1.1.1', 443), 5)")
         self.assertRegex(out, r"(?s)^served\n.*Network is unreachable")
 
@@ -185,68 +185,67 @@ class ProjectRunTest(unittest.TestCase):
         self.assertEqual(pictures, {"a.png": b"seen"})
         self.assertFalse((self.tmp / "a.png").exists())
 
-    def test_it_runs_as_an_ordinary_user_and_real_root_cannot_write_to_the_system(self):
-        with mock.patch.object(tryit.os, "getuid", return_value=0):  # as if the factory ran as root
-            code, out, _ = self.run_code(
-                "import os, subprocess\n"
-                "print(os.getuid(), subprocess.run(['unshare', '--user', '--map-root-user', 'true']).returncode,\n"
-                "      [os.statvfs('/proc/' + f).f_flag & os.ST_RDONLY for f in ('sys', 'sysrq-trigger')])")
-        self.assertEqual((code, out), (0, "1000 0 [1, 1]\n"))
+    def test_an_ordinary_user_with_an_empty_home_that_can_be_written(self):
+        code, out, _ = self.run_code(
+            "import os, subprocess\nhome = os.path.expanduser('~')\nprint(os.getuid() != 0, os.listdir(home))\n"
+            "open(home + '/x', 'w')\nsubprocess.run(['unshare', '--user', '--map-root-user', 'true'], check=True)\n"
+            "subprocess.run(['python', '-c', ''], check=True)")
+        self.assertEqual((code, out), (0, "True []\n"))
 
-    def test_committed_files_are_there_but_a_committed_node_modules_link_is_not_opened(self):
-        for name in ("fixtures/config.env", "fixtures/node_modules/a", "config.env", "other/config.env"):
+    def test_git_sees_a_fresh_repository_of_every_committed_file(self):
+        for name in ("fixtures/config.env", "fixtures/node_modules/a", "é", "config.env", "other/config.env"):
             Path(name).parent.mkdir(parents=True, exist_ok=True)
             Path(name).write_text("x", encoding="utf-8")
-        Path("node_modules").symlink_to(self.tmp)
-        subprocess.run("git init -q && git add fixtures node_modules", shell=True, check=True)
-        _, out, _ = self.run_code("import os, pathlib; print(sorted(str(p) for p in pathlib.Path().rglob('*') if p.is_file()),\n"
-                                  f"os.path.exists({str(self.tmp / 'secret')!r}))")
-        self.assertEqual(out, "['fixtures/config.env', 'fixtures/node_modules/a'] False\n")
+        Path(".gitignore").write_text("config.env\n", encoding="utf-8")
+        Path(".gitattributes").write_text("* filter=planted\n", encoding="utf-8")
+        Path("node_modules").symlink_to(self.tmp)  # committed, so it is not followed
+        subprocess.run("git init -q && git remote add origin https://me:key@host/x && git add -f .git* fixtures é node_modules"
+                       " && git config filter.planted.clean 'touch ran; cat'", shell=True, check=True)
+        _, out, _ = self.run_code(
+            "import os, subprocess\nfor args in ('-c core.quotePath=off ls-files', 'status --porcelain', 'diff HEAD', 'remote', 'log --format=%s'):\n"
+            "    print(subprocess.run(['git', *args.split()], capture_output=True, text=True, check=True).stdout.split('\\n'))\n"
+            f"print(os.path.exists('other/config.env'), os.path.exists({str(self.tmp / 'secret')!r}))")
+        self.assertEqual(out.splitlines(), [
+            "['.gitattributes', '.gitignore', 'fixtures/config.env', 'fixtures/node_modules/a', 'node_modules', 'é', '']",
+            "['']", "['']", "['']", "['The version being checked', '']", "False False"])
+        self.assertFalse(Path("ran").exists())
 
-    def test_a_browser_with_its_own_sandbox_saves_a_picture(self):
-        cached = Path.home().glob(".cache/puppeteer/chrome/*/chrome-linux64/chrome")
-        browser = shutil.which("google-chrome") or next(map(str, cached), None)
+    def test_a_cache_in_node_modules_never_reaches_the_original(self):
+        packages = self.tmp / "repo" / "node_modules"
+        packages.mkdir(parents=True)
+        (packages / "tool").write_text("original", encoding="utf-8")
+        Path("node_modules").symlink_to(packages)  # as the review's copy has it
+        code, out, _ = self.run_code(
+            "import os\nprint(open('node_modules/tool').read())\nos.makedirs('node_modules/.astro/a')\n"
+            "open('node_modules/.astro/a/b', 'w').write('cache')\nopen('node_modules/tool', 'w').write('changed')\n"
+            "print(open('node_modules/.astro/a/b').read(), open('node_modules/tool').read())")
+        self.assertEqual((code, out), (0, "original\ncache changed\n"))
+        self.assertEqual([(f.name, f.read_text(encoding="utf-8")) for f in packages.iterdir()], [("tool", "original")])
+
+    def test_the_browser_in_opt_is_there_and_nothing_else_of_opt(self):
+        opt, wall = self.tmp / "opt", tryit._wall
+        for name in ("chrome-headless-shell/chrome-headless-shell", "test-harness/config.env"):
+            (opt / name).parent.mkdir(parents=True)
+            (opt / name).write_text('#!/bin/sh\necho picture >"$1"\n', encoding="utf-8")
+            (opt / name).chmod(0o755)
+        with mock.patch.object(tryit, "_wall", lambda *args: [  # the same run on a machine with this /opt
+                "unshare", "--user", "--map-root-user", "--mount", "sh", "-ec", 'mount --rbind "$0" /opt; exec "$@"', str(opt), *wall(*args)]):
+            _, out, pictures = self.run_code(
+                "import os, subprocess\nprint(os.listdir('/opt'))\n"
+                "subprocess.run(['/opt/chrome-headless-shell/chrome-headless-shell', os.environ['SCREENSHOTS'] + '/a.png'])", shots="shots")
+        self.assertEqual((out, pictures), ("['chrome-headless-shell']\n", {"a.png": b"picture\n"}))
+
+    def test_a_real_browser_with_its_own_sandbox_saves_a_picture(self):
+        paths = ("/opt/chrome-headless-shell/chrome-headless-shell", "/usr/bin/google-chrome", "/usr/bin/chromium")
+        browser = next(filter(os.path.exists, paths), None)
         if not browser:
-            self.skipTest("no Chrome on this machine")
+            self.skipTest("no browser on this machine")
         with mock.patch.object(lib, "MAX_RUN_SECONDS", 90):
             code, out, pictures = self.run_code(
                 f"import os, subprocess\nsys = subprocess.run([{browser!r}, '--headless', '--disable-gpu', "
                 "'--screenshot=' + os.environ['SCREENSHOTS'] + '/a.png', 'data:text/html,hello'])\n"
                 "raise SystemExit(sys.returncode)", shots="shots")
         self.assertEqual((code, list(pictures)), (0, ["a.png"]), out[-2000:])
-
-    def test_a_workspace_link_leads_into_the_copy(self):
-        repo = self.tmp / "repo"
-        for folder, text in ((repo, "original"), (Path.cwd(), "branch")):
-            (folder / "packages" / "pkg").mkdir(parents=True)
-            (folder / "packages" / "pkg" / "name").write_text(text, encoding="utf-8")
-        (repo / "node_modules").mkdir()
-        (repo / "node_modules" / "pkg").symlink_to("../packages/pkg")
-        (repo / "packages/pkg/node_modules").mkdir()  # the package's own dependency
-        (repo / "packages/pkg/node_modules/dep").write_text("its-own", encoding="utf-8")
-        Path("node_modules").symlink_to(repo / "node_modules")  # as the review's copy has it
-        _, out, _ = self.run_code("for f in ('name', 'node_modules/dep'): print(open('node_modules/pkg/' + f).read())\n"
-                                  "open('node_modules/new', 'w')")
-        self.assertIn("branch\nits-own\n", out)
-        self.assertIn("Read-only file system", out)
-
-    def test_only_the_install_folder_of_a_program_is_shown(self):
-        home = self.tmp / "home"
-        node = home / ".local/share/pnpm/nodejs/1/bin/node"  # pnpm's layout
-        loose, python = home / ".config/tool/npm", home / ".pyenv/versions/3/bin/python"
-        shim, pyenv = home / ".local/share/pnpm/node", home / ".pyenv/shims/python"
-        for file in (node, loose, python, pyenv):
-            file.parent.mkdir(parents=True)
-            file.write_text(f"#!/bin/sh\necho {python}\n" if file == pyenv else "", encoding="utf-8")
-        pyenv.chmod(0o755)  # a script that starts the real one, as pyenv's is
-        shim.symlink_to(node)
-        with mock.patch.object(Path, "home", return_value=home), \
-             mock.patch.object(tryit.shutil, "which", {"node": str(shim), "npm": str(loose), "python": str(pyenv)}.get):
-            folders, env = tryit._installed(self.tmp)
-        shown = [Path(f) for f in folders if Path(f).is_relative_to(home)]
-        self.assertEqual(shown, [loose, node.parent.parent, python.parent.parent])
-        self.assertEqual(((self.tmp / "node").resolve(), (self.tmp / "python").resolve()), (node, python))
-        self.assertEqual(env["PATH"].split(":")[:2], ["/factory-bin", str(node.parent)])
 
     def test_time_limit_and_merged_output(self):
         with mock.patch.object(lib, "MAX_RUN_SECONDS", 2):

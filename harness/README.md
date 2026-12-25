@@ -43,11 +43,19 @@ not limited. **This is no sandbox**: a test or other command the Builder starts 
 and runs any code it wrote with the rights of the factory's user.
 
 When the factory itself runs the tests, `npm run check` or `npm run prove`, that is closed off: on a throwaway
-duplicate without `.git`, with no internet (`127.0.0.1` works), logins, keys or environment variables, and
-nothing else of the factory's user. Installed packages and Playwright's or Puppeteer's browsers are read only;
-PNGs in `$SCREENSHOTS` are kept. What one run builds is gone in the next. The gate's `npm run lint` is not
-closed off yet. This needs Linux with `unshare`, `setpriv` and seccomp (x86-64 or ARM64), else nothing runs and
-the work stops for you. `OPEN_TESTS=true` in `config.env` runs it there unprotected, and the report says so.
+duplicate, with no internet, logins, keys or environment variables, and nothing else of the factory's user. Only
+PNGs in `$SCREENSHOTS` are kept; what one run builds is gone in the next. It works for:
+- Linux with `unshare`, `setpriv`, seccomp (x86-64 or ARM64) and overlayfs, and `node`, `npm`, `python3` and `git` under `/usr`;
+- an npm project with one `node_modules` at the top, or none. Caches written in it are thrown away afterwards;
+- tests that build the site and start a server on `127.0.0.1` (Astro, `wrangler`), with an empty home folder;
+- a headless browser the project starts from `/opt/chrome-headless-shell/chrome-headless-shell`, `/usr/bin/chromium`
+  or `/usr/bin/google-chrome`. Nothing else in `/opt` is visible;
+- tests that use git: they see a fresh repository with one commit, without remotes, sign-in or your settings.
+
+Version managers, pnpm, yarn, workspaces, `pip install --user`, Puppeteer's and Playwright's own browser folders,
+running as root, macOS and Windows need `OPEN_TESTS=true` or may not work. Where the protection can't be set up,
+nothing runs and the work stops for you; with `OPEN_TESTS=true` in `config.env` it runs there unprotected, and the
+report says so. The gate's `npm run lint` is **not closed off** either.
 
 When the gate refuses work because no test file changed, the change is too large
 (lines or binary files) or lint failed, it goes back to the Builder with the reason,

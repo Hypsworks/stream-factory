@@ -8,7 +8,6 @@ import re
 import secrets
 import shlex
 import shutil
-import site
 import stat
 import subprocess
 import sys
@@ -93,7 +92,9 @@ for d in /bin /sbin /lib /lib32 /lib64; do
   if [ -L $d ]; then ln -s "$(readlink $d)" ".$d"; elif [ -d $d ]; then mkdir ".$d"; mount --rbind $d ".$d"; fi
 done
 mount --rbind /usr usr
-for f in /etc/alternatives /etc/ld.so.cache /etc/passwd /etc/group /etc/hosts /etc/fonts /opt/google; do
+# Of /opt only the browsers: the factory and its keys can be there. Browsers and workerd ask how many processors there are.
+for f in /etc/alternatives /etc/ld.so.cache /etc/passwd /etc/group /etc/hosts /etc/nsswitch.conf /etc/localtime /etc/fonts \
+         /opt/chrome-headless-shell /opt/google /sys/devices/system/cpu; do
   if [ -d $f ]; then mkdir -p ".$f"; mount --rbind $f ".$f"; elif [ -f $f ]; then touch ".$f"; mount --bind $f ".$f"; fi
 done
 mount --rbind "$tools" factory-bin
@@ -105,19 +106,13 @@ ln -s /proc/self/fd dev/fd
 for n in 0:stdin 1:stdout 2:stderr; do ln -s fd/${n%:*} dev/${n#*:}; done
 mkdir dev/shm; mount -t tmpfs -o size=512m,mode=1777 tmpfs dev/shm  # browsers need it
 mount -t proc -o "$([ "$7" ] && echo rw || echo ro)" proc proc  # rw to map a user, see below
-for f in ${8:+bus fs irq sys sysrq-trigger}; do  # real root owns these, whatever user it is shown as
-  if [ -e proc/$f ]; then mount --rbind proc/$f proc/$f; mount -o remount,bind,ro proc/$f; fi
-done
 mount --rbind "$copy" work
-if [ -d "$(dirname "$root")/calls" ]; then mount --rbind "$(dirname "$root")/calls" factory-calls; fi
-# One folder or file a line, all read only, at its own path unless a tab and another one follow.
-printf '%s\n' "$modules" | while IFS="$(printf '\t')" read -r m at; do
-  if [ -z "$m" ]; then continue; fi
-  to=${at:-.$m}
-  if [ -d "$m" ]; then mkdir -p "$to"; elif [ ! -e "$to" ]; then mkdir -p "$(dirname "$to")"; touch "$to"; fi
-  mount --rbind "$m" "$to"
-  mount -o remount,bind,ro "$to"
-done
+side=$(dirname "$root")
+if [ -d "$side/calls" ]; then mount --rbind "$side/calls" factory-calls; fi
+if [ -n "$modules" ]; then mkdir -p ".$modules"; mount --rbind "$modules" ".$modules"; mount -o remount,bind,ro ".$modules"; fi
+if [ "$8" ]; then  # tools write caches in node_modules: those land in a folder beside the copy, never in the original
+  mount -t overlay -o "userxattr,lowerdir=$8,upperdir=$side/changes,workdir=$side/overlay" overlay work/node_modules
+fi
 pivot_root . old
 cd /work
 umount -l /old
@@ -127,7 +122,9 @@ ip link set lo up 2>/dev/null || true
 if [ "$7" ]; then  # a browser's own sandbox refuses root, so the command gets another user; making it needs setfcap
   as="setpriv --no-new-privs --inh-caps=-all --bounding-set=-all,+setfcap"
   user="unshare --user --map-user=$7 --map-group=$7"
-  $as $user true
+  # A fresh repository of what is committed, made in here because git reads files of the change.
+  $as $user sh -ec 'mkdir "$HOME"; git init -q -b main; git update-index -z --add --stdin </factory-bin/.tracked
+    git -c user.name=factory -c user.email=factory@localhost commit -q --allow-empty -m "The version being checked"'
 fi
 echo '""" + STARTED + r"""'
 code=0
@@ -158,86 +155,27 @@ class Unprotected(Exception):
 ran_open = False  # set once something ran without protection, for the report
 
 
-def _wall(root: Path, work: Path, tools: Path, readonly: list[str], seconds: int, command: str, direct: bool = False) -> list[str]:
-    """The arguments that run a shell command walled off, without network. direct gives its output as it comes."""
+def _wall(root: Path, work: Path, tools: Path, packages: str, seconds: int, command: str, user: str = "") -> list[str]:
+    """The arguments that run a shell command walled off, without network. With a user id it runs as that
+    user, in a git repository, and its output is given as it comes."""
     return ["unshare", "--user", "--map-root-user", "--mount", "--net", "--ipc", "--pid", "--fork",
             "--kill-child", sys.executable, "-I", "-c", GUARD, "sh", "-c", SANDBOX, "sh", str(root), str(work), str(tools),
-            "\n".join(readonly), str(seconds), command,
-            *([str(os.getuid() or 1000), "" if os.getuid() else "root"] if direct else [])]
+            "", str(seconds), command, user, packages]
 
 
-def _duplicate(work: Path) -> list[str]:
-    """Copy the current folder to work. Returns the mount lines for its installed packages."""
-    tracked = set()  # what git tracks is part of the project, whatever its name
-    for name in lib.run(["git", "ls-files", "-z"]).stdout.split("\0"):
-        tracked |= {Path(name), *Path(name).parents}
+def _duplicate(work: Path) -> tuple[str, list[str]]:
+    """Copy the current folder to work. Returns the folder of its installed packages, or "", and the committed files."""
+    listed = lib.run(["git", "ls-files", "-z"], errors="surrogateescape").stdout.split("\0")
+    files = [f for f in listed if f and (os.path.islink(f) or os.path.isfile(f))]
+    tracked = {part for f in files for part in (Path(f), *Path(f).parents)}  # these are copied whatever their name
     shutil.copytree(".", work, symlinks=True, ignore=lambda folder, names: [
         n for n in names if n == ".git" or n in ("node_modules", ".harness", "config.env") and Path(folder, n) not in tracked])
-    modules, mounts = Path("node_modules"), []
+    modules = Path("node_modules")
     if modules in tracked or not modules.is_dir():  # a link the branch committed could point anywhere
-        return mounts
-    real = modules.resolve()
-    for folder, names, _ in os.walk(work):  # a workspace's packages can have their own, next to them
-        names[:] = [n for n in names if n != "node_modules"]
-        at = Path(folder).relative_to(work) / "node_modules"
-        source = real.parent / at
-        if source.is_dir() and source.resolve().is_relative_to(real.parent) and not os.path.lexists(work / at):
-            (work / at).mkdir()  # mounted inside the copy, so a workspace link (../packages/x) stays in it
-            mounts.append(f"{source.resolve()}\twork/{at.as_posix()}")
-    return mounts
-
-
-def _program(found: str, *ask: str) -> str:
-    """What really runs: a version manager's shim (pyenv, Volta) only starts another program."""
-    try:
-        return lib.run([found, *ask], timeout=30).stdout.strip() or found
-    except (OSError, subprocess.SubprocessError):
-        return found
-
-
-def _installed(tools: Path) -> tuple[list[str], dict[str, str]]:
-    """What a test run needs from outside /usr, and its environment. Links to programs go in tools."""
-    home, bins = Path.home().resolve(), ["/factory-bin"]
-
-    def private(folder) -> bool:  # holds keys or app data, or is inside a folder of keys
-        folder = Path(folder).resolve()
-        return (any((home / p).is_relative_to(folder) for p in (".local/share", ".config", ".claude", ".ssh"))
-                or any(folder.is_relative_to(home / p) for p in (".config/gh", ".claude", ".ssh")))
-
-    env = {"HOME": "/tmp", "LANG": "C.UTF-8", "PYTHONUSERBASE": site.getuserbase()}
-    folders = [site.getusersitepackages()]
-    for name, cache in (("PLAYWRIGHT_BROWSERS_PATH", "ms-playwright"), ("PUPPETEER_CACHE_DIR", "puppeteer")):
-        env[name] = os.environ.get(name) or str(home / ".cache" / cache)
-        folders.append(env[name])
-    ask = {"node": ("-p", "process.execPath"), "python": ("-I", "-c", "import sys; print(sys.executable)")}
-    node_npm = None  # the npm next to the node a shim started
-    for name in ("node", "npm", "python"):
-        if not (found := shutil.which(name)):
-            continue
-        program = _program(found, *ask[name]) if name in ask else found
-        if name == "npm" and node_npm and node_npm.exists():
-            program = str(node_npm)
-        real, venv = Path(program).resolve(), Path(program).parent.parent
-        moved = real != Path(found).resolve()
-        if name == "node" and moved:
-            node_npm = Path(program).parent / "npm"
-        is_venv = (venv / "pyvenv.cfg").is_file()
-        if is_venv:
-            folders.append(venv)
-            bins.append(Path(program).parent)
-        if not real.is_relative_to("/usr"):
-            install = real.parent.parent
-            if real.parent.name == "bin" and not private(install):
-                bins.append(real.parent)  # npx and the like
-            else:
-                install = real  # not an install folder, or one with more in it: the program alone
-            folders.append(install)
-        elif not moved:
-            continue
-        if not is_venv:
-            (tools / name).symlink_to(real)
-    env["PATH"] = ":".join(dict.fromkeys([*map(str, bins), "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"]))
-    return sorted({str(f) for f in folders if Path(f).exists() and not private(f)}), env  # outer folders first
+        return "", files
+    for folder in (work / "node_modules", work.parent / "changes", work.parent / "overlay"):
+        folder.mkdir()
+    return str(modules.resolve()), files
 
 
 def _pictures(folder: Path) -> dict[str, bytes]:  # the project's code made these: a link must not be followed
@@ -262,21 +200,23 @@ def project_run(cmd: list[str], shots: str = "", merge: bool = False) -> tuple[s
     current folder, with no network, logins or keys. shots names the folder in it for $SCREENSHOTS, whose
     PNGs are returned. merge puts both outputs in stdout. Raises Unprotected unless OPEN_TESTS=true."""
     global ran_open
-    problem = "It needs Linux with `unshare` and `setpriv`."
-    if shutil.which("unshare") and shutil.which("setpriv"):
+    problem = "It needs Linux with `unshare` and `setpriv`, and a user other than root."
+    if shutil.which("unshare") and shutil.which("setpriv") and os.getuid():
         with tempfile.TemporaryDirectory(prefix="factory-run-") as scratch:
             work, root, tools = Path(scratch, "work"), Path(scratch, "root"), Path(scratch, "bin")
             try:
-                modules = _duplicate(work)
+                packages, files = _duplicate(work)
                 root.mkdir()
                 tools.mkdir()
-                folders, env = _installed(tools)
+                (tools / ".tracked").write_bytes(os.fsencode("\0".join(files)))
+                (tools / "python").symlink_to("/usr/bin/python3")  # last on the PATH, for machines with only python3
+                env = {"PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/factory-bin", "HOME": "/tmp/home", "LANG": "C.UTF-8"}
                 if shots:
                     if (work / shots).is_symlink():
                         (work / shots).unlink()
                     (work / shots).mkdir(exist_ok=True)
                     env["SCREENSHOTS"] = f"/work/{shots}"
-                wall = _wall(root, work, tools, [*modules, *folders], lib.MAX_RUN_SECONDS + 60, shlex.join(cmd), direct=True)
+                wall = _wall(root, work, tools, packages, lib.MAX_RUN_SECONDS + 60, shlex.join(cmd), str(os.getuid()))
                 result = lib.run(wall, until_halted=True, env=env, stdin=subprocess.DEVNULL, **(_MERGED if merge else {}))
                 _, started, output = (result.stdout or "").partition(STARTED + "\n")
                 if started or lib.is_halted():
@@ -509,7 +449,7 @@ def _execute(todo: list[str], scratch: Path) -> tuple[list[tuple[str, str, str]]
     if not shutil.which("unshare") or not shutil.which("setpriv"):
         return done, sent, "It needs Linux with `unshare` and `setpriv`."
     work, root, tools = scratch / "work", scratch / "root", scratch / "bin"
-    modules = _duplicate(work)
+    packages, _ = _duplicate(work)
     root.mkdir()
     tools.mkdir()
     for name, script in STANDINS.items():
@@ -518,7 +458,7 @@ def _execute(todo: list[str], scratch: Path) -> tuple[list[tuple[str, str, str]]
     env = {"PATH": "/factory-bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/tmp", "LANG": "C.UTF-8"}
     for command in todo:
         started = time.monotonic()
-        result = lib.run(_wall(root, work, tools, modules, SECONDS, command), until_halted=True, env=env,
+        result = lib.run(_wall(root, work, tools, packages, SECONDS, command), until_halted=True, env=env,
                          stdin=subprocess.DEVNULL)
         marker, _, output = (result.stdout or "").partition("\n")
         if marker != STARTED:
