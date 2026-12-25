@@ -382,10 +382,16 @@ class RetryModelTest(unittest.TestCase):
         self.assertEqual(self.build(retry=1), [("strong", "earlier")])
 
     def test_after_a_person_sent_it_back(self):
-        self.assertEqual(self.build(person="Make it blue"), [("strong", "earlier")])
+        self.assertEqual(self.build(person="Make it blue", events=[{"event": "build_complete"}]), [("strong", "earlier")])
 
     def test_stopped_work_sent_back_without_a_word(self):
-        self.assertEqual(self.build(events=[{"event": "build_complete"}]), [("strong", "")])
+        for event in ("build_complete", "build_infra_failure", "build_push_failed"):
+            with self.subTest(event=event):
+                self.assertEqual(self.build(events=[{"event": event}]), [("strong", "")])
+
+    def test_an_answer_to_a_stop_before_the_builder_ran_is_a_first_try(self):
+        said = self.build(person="Fixed, try again", events=[{"event": "build_checkout_failed"}])
+        self.assertEqual([model for model, _ in said], ["cheap"])
 
     def test_a_first_try_that_was_paused_is_still_a_first_try(self):
         self.assertEqual(self.build(events=[{"event": "claude_call", "stage": "build"}]), [("cheap", "")])

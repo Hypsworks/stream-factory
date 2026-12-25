@@ -131,8 +131,9 @@ def main() -> int:
 
     prior_feedback = get_sent_back_feedback(issue) or (get_prior_feedback(issue) if retry > 0 else "")
 
-    # A finished build in the log counts too: stopped work can be sent back without a word.
-    again = retry > 0 or prior_feedback or any(e.get("event") == "build_complete" for e in lib.issue_events(issue))
+    # A person's words don't tell: they can answer a stop from before the Builder ever ran.
+    ran = ("build_complete", "build_infra_failure", "build_push_failed")
+    again = retry > 0 or any(e.get("event") in ran for e in lib.issue_events(issue))
     model = config.get("RETRY_MODEL", "") if again else ""  # "" is CLAUDE_MODEL
 
     session = ""
