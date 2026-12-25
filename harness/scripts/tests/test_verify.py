@@ -731,6 +731,22 @@ class ReportTest(_MainPipelineTestBase):
                     self.assertIn(part, said)
                 self.assertNotIn("Old try", said)
 
+    def test_names_the_model_of_each_try_when_they_differ(self):
+        def call(asked, stage="build"):
+            return {"event": "claude_call", "stage": stage, "asked": asked, "model": f"helper,{asked}"}
+
+        said = self.finish("false", events=[call("a"), call("b"), call("b"), call("r", "verify")])[1]
+        self.assertIn("Built in 3 tries (a, then b twice), about", said)
+        said = self.finish("false", events=[call("a"), call("b"), call("b"), call("b")])[1]
+        self.assertIn("Built in 4 tries (a, then b 3 times), about", said)
+        # Without CLAUDE_MODEL the first try has only the logged name to go by.
+        said = self.finish("false", events=[{**call(""), "model": "own"}, call("b")])[1]
+        self.assertIn("Built in 2 tries (own, then b), about", said)
+
+    def test_tries_with_the_same_model_are_named_as_before(self):
+        events = [{"event": "claude_call", "stage": "build", "asked": "a", "model": m} for m in ("a", "a,helper")]
+        self.assertIn("Built in 2 tries with a, a,helper, about", self.finish("false", events=events)[1])
+
     def test_without_the_builders_words_the_commits_are_used(self):
         self.assertIn("fix\n", self.finish("false")[1])
 

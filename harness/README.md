@@ -98,6 +98,9 @@ reasons only. The Verifier always starts fresh, but on a retry it is told what
 earlier rounds were sent back for, to check that each is really fixed. A rejection
 lists every problem it found, the most serious first.
 
+With `RETRY_MODEL` set, the Builder uses that model when it does work again; first tries and all other calls keep
+theirs. The catch: a stronger model costs more, and its first message has to read the earlier session again.
+
 To feed in a new feature request at any time:
 ```bash
 gh issue create --title "Add CSV export" --body "..." --label "type:feature,state:ready"

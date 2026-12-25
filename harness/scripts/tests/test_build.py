@@ -341,6 +341,66 @@ class ResumeOnRetryTest(unittest.TestCase):
         self.assertEqual(self.resumed_session(retry=1, branch_exists=False), "")
 
 
+class RetryModelTest(unittest.TestCase):
+    """RETRY_MODEL is for work that is done again, never for a first try (#166)."""
+
+    setUp = BuildLeavesMainCheckedOutTest.setUp
+    session_gone = False
+
+    def _fake_run(self, cmd, **kwargs):
+        if cmd[0] == "claude":
+            self.commands.append(cmd)
+            if self.session_gone and "--resume" in cmd:
+                return SimpleNamespace(returncode=1, stdout="", stderr="No conversation found with session ID: earlier")
+        return BuildLeavesMainCheckedOutTest._fake_run(self, cmd, **kwargs)
+
+    def build(self, retry=0, person="", events=(), retry_model="strong"):
+        """The model and resumed session of each claude command."""
+        self.commands = []
+        config = {**CONFIG, "CLAUDE_MODEL": "cheap", **({} if retry_model is None else {"RETRY_MODEL": retry_model})}
+        if retry or person:
+            _git(self.repo_dir, "branch", "-f", "auto/issue-1")
+        with mock.patch.object(lib, "run", side_effect=self._fake_run), \
+             mock.patch.object(lib, "load_config", return_value=config), \
+             mock.patch.object(lib, "CONFIG_FILE", Path(__file__)), \
+             mock.patch.object(lib, "sync_main", return_value=""), \
+             mock.patch.object(lib, "log_event"), \
+             mock.patch.object(lib, "bump_counter"), \
+             mock.patch.object(lib, "issue_events", return_value=list(events)), \
+             mock.patch.object(lib, "get_retry_count", return_value=retry), \
+             mock.patch.object(lib, "last_build_session", return_value="earlier"), \
+             mock.patch.object(build, "get_sent_back_feedback", return_value=person), \
+             mock.patch.object(sys, "argv", ["build.py", "1"]):
+            self.assertEqual(build.main(), 0)
+        return [(c[c.index("--model") + 1], c[c.index("--resume") + 1] if "--resume" in c else "")
+                for c in self.commands]
+
+    def test_first_try(self):
+        self.assertEqual(self.build(), [("cheap", "")])
+
+    def test_after_a_rejection(self):
+        self.assertEqual(self.build(retry=1), [("strong", "earlier")])
+
+    def test_after_a_person_sent_it_back(self):
+        self.assertEqual(self.build(person="Make it blue"), [("strong", "earlier")])
+
+    def test_stopped_work_sent_back_without_a_word(self):
+        self.assertEqual(self.build(events=[{"event": "build_complete"}]), [("strong", "")])
+
+    def test_a_first_try_that_was_paused_is_still_a_first_try(self):
+        self.assertEqual(self.build(events=[{"event": "claude_call", "stage": "build"}]), [("cheap", "")])
+
+    def test_without_the_setting(self):
+        for value in (None, ""):
+            with self.subTest(value=value):
+                self.assertEqual(self.build(retry=1, retry_model=value), [("cheap", "earlier")])
+                _git(self.repo_dir, "reset", "-q", "--hard", "main")
+
+    def test_a_session_that_is_gone(self):
+        self.session_gone = True
+        self.assertEqual(self.build(retry=1), [("strong", "earlier"), ("strong", "")])
+
+
 class FailedCheckoutTest(unittest.TestCase):
     """A failed checkout used to go unnoticed, so the Builder worked on main (#127)."""
 
