@@ -220,7 +220,8 @@ new issues, too. All of that happens on GitHub, with the factory's sign-in.
 **Undo this change.** The page of an issue whose pull request was merged, by you or by the
 factory, has this button. Tick the box and press it: it opens a pull request (branch
 `undo/pr-<number>`) that takes exactly that change back out of the newest `main`, whether it
-was merged by squash, merge commit or rebase. Nothing changes until you merge that pull
+was merged by squash, merge commit or rebase. If it is not certain which commits in `main`
+belong to the change, it says so and pushes nothing. Nothing changes until you merge that pull
 request on GitHub. It works in a temporary copy, so a running job is not disturbed. If later
 work touched the same lines, nothing is pushed and the page names the files that clash. Pressing
 again shows the pull request that is there; if you closed it without merging, you can make a

@@ -279,22 +279,36 @@ class UndoTest(unittest.TestCase):
         self.git("commit", "-q", "-m", "work")
         return self.git("rev-parse", "HEAD")
 
-    def merged(self, how: str, commits=({"page.txt": "new\n"}, {"migrations/1.sql": "create\n"})) -> None:
+    def merged(self, how: str, updated: bool = False) -> None:
+        """Two commits, merged like GitHub does. Updated: with the newest main merged into the branch in between."""
         self.git("checkout", "-q", "-b", "auto/issue-7")
-        for number, files in enumerate(commits):
-            self.env["GIT_AUTHOR_DATE"] = f"2026-12-0{number + 1}T10:00:00Z"
-            self.commit(files)
+        self.env["GIT_AUTHOR_DATE"] = "2026-12-01T10:00:00Z"
+        self.commit({"page.txt": "new\n"})
+        if updated:
+            self.git("checkout", "-q", "main")
+            self.env["GIT_AUTHOR_DATE"] = "2026-12-02T10:00:00Z"
+            self.commit({"later.txt": "first\n"})
+            self.git("checkout", "-q", "auto/issue-7")
+            self.env["GIT_AUTHOR_DATE"] = "2026-12-03T10:00:00Z"
+            self.git("merge", "-q", "--no-edit", "main")
+        self.env["GIT_AUTHOR_DATE"] = "2026-12-04T10:00:00Z"
+        self.commit({"migrations/1.sql": "create\n"})
         del self.env["GIT_AUTHOR_DATE"]
-        written = [{"authoredDate": f"2026-12-0{n + 1}T10:00:00Z"} for n in range(len(commits))]
+        self.git("push", "-q", "origin", "HEAD:refs/pull/8/head")
         self.git("checkout", "-q", "main")
-        if how == "squash":
+        self.env["GIT_COMMITTER_NAME"] = "GitHub"  # so a rebased commit is never the same one
+        if how == "by hand":
+            self.git("merge", "-q", "--ff-only", "auto/issue-7")
+        elif how == "part of it":  # the rest was in main already
+            self.git("cherry-pick", "auto/issue-7")
+        elif how == "squash":
             self.git("merge", "-q", "--squash", "auto/issue-7")
             self.git("commit", "-q", "-m", "squashed")
         elif how == "merge":
             self.git("merge", "-q", "--no-ff", "--no-edit", "auto/issue-7")
         else:
-            self.git("cherry-pick", "main..auto/issue-7")
-        self.pull = {"url": "https://github.com/me/site/pull/8", "title": "Change it", "commits": written,
+            self.git("cherry-pick", *self.git("rev-list", "--reverse", "--no-merges", "main..auto/issue-7").split())
+        self.pull = {"url": "https://github.com/me/site/pull/8", "title": "Change it",
                      "mergeCommit": {"oid": self.git("rev-parse", "HEAD")}}
         self.git("push", "-q", "origin", "main")
 
@@ -316,8 +330,8 @@ class UndoTest(unittest.TestCase):
     def there(self, *args) -> str:
         return subprocess.run(["git", *args], cwd=self.origin, env=self.env, capture_output=True, text=True).stdout
 
-    def check_undone(self, how: str):
-        self.merged(how)
+    def check_undone(self, how: str, updated: bool = False):
+        self.merged(how, updated)
         self.commit({"later.txt": "kept\n"})
         self.git("push", "-q", "origin", "main")
         self.git("checkout", "-q", "-b", "auto/issue-9")  # a job at work, with a file not yet committed
@@ -340,6 +354,28 @@ class UndoTest(unittest.TestCase):
 
     def test_every_commit_of_a_rebase_is_undone(self):
         self.check_undone("rebase")
+
+    def test_every_commit_of_a_rebase_is_undone_when_main_was_merged_into_the_branch(self):
+        self.check_undone("rebase", updated=True)
+
+    def test_a_squash_is_undone_when_main_was_merged_into_the_branch(self):
+        self.check_undone("squash", updated=True)
+
+    def test_a_merge_commit_is_undone_when_main_was_merged_into_the_branch(self):
+        self.check_undone("merge", updated=True)
+
+    def check_refused_as_uncertain(self, how: str):
+        self.merged(how)
+        with self.assertRaisesRegex(page.Refused, "not certain which commits"):
+            self.press()
+        self.assertEqual((self.there("branch", "--list", "undo/*"), self.bodies), ("", []))
+        self.assertEqual(self.git("worktree", "list").count("\n"), 0)
+
+    def test_refused_when_only_some_commits_are_found_in_main(self):
+        self.check_refused_as_uncertain("part of it")
+
+    def test_refused_when_the_branch_was_put_on_main_by_hand(self):
+        self.check_refused_as_uncertain("by hand")
 
     def test_a_clash_pushes_nothing_and_names_the_files(self):
         self.merged("squash")

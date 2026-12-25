@@ -346,36 +346,45 @@ def git(target: dict, folder: str | Path, *args: str, check: bool = True) -> sub
     return done
 
 
-def merged_commits(target: dict, folder: str, pull: dict) -> str:
-    """What to give `git revert` to take out exactly this pull request."""
-    oid = pull["mergeCommit"]["oid"]
-    if len(git(target, folder, "rev-list", "--parents", "-n1", oid).stdout.split()) > 2:
-        return f"-m1 {oid}"  # a merge commit: compared with main as it was before
-    # Merged by rebasing: main has each commit, with the time it was first written.
-    count = len(pull["commits"])
-    written = [int(datetime.fromisoformat(c["authoredDate"].replace("Z", "+00:00")).timestamp()) for c in pull["commits"]]
-    landed = git(target, folder, "log", "--first-parent", f"-n{count}", "--format=%at", oid).stdout.split()
-    return f"{oid}~{count}..{oid}" if count > 1 and sorted(written) == sorted(map(int, landed)) else oid
+def merged_commits(target: dict, folder: str, number: int, oid: str) -> list[str]:
+    """What to give `git revert` to take out exactly this pull request, which ended up in main as `oid`.
+    Refused when that is not certain: a part of it left behind would go unnoticed."""
+    git(target, folder, "fetch", "origin", f"refs/pull/{number}/head")  # GitHub keeps it when the branch is gone
+    head = git(target, folder, "rev-parse", "FETCH_HEAD").stdout.strip()
+    parents = git(target, folder, "rev-list", "--parents", "-n1", oid).stdout.split()[1:]
+    if parents[1:] == [head]:
+        return ["-m1", oid]  # a merge commit: compared with main as it was before
+    # Rebasing leaves out merges, such as those of "Update branch", and keeps the time each commit was
+    # written. A squash is one new commit with a time of its own.
+    written = git(target, folder, "log", "--no-merges", "--format=%at", head, f"^{oid}").stdout.split()
+    landed = git(target, folder, "log", "--first-parent", f"-n{len(written)}", "--format=%at", oid).stdout.split()
+    if len(parents) == 1 and written:
+        if sorted(written) == sorted(landed):
+            return [f"{oid}~{len(written)}..{oid}"]
+        if not set(written) & set(landed):
+            return [oid]
+    raise Refused("Nothing was pushed. It is not certain which commits in main belong to this change, so it has to be undone by hand.")
 
 
 def prepare_undo(target: dict, number: str, issue_url: str, pull_number: int) -> None:
     """Open a pull request that takes this one back out of the newest main. It never merges."""
     if undo_of(target, pull_number):
         return  # the issue's page links to it
-    pull = json.loads(gh(target, "pr", "view", str(pull_number), "--json", "url,title,mergeCommit,commits"))
+    pull = json.loads(gh(target, "pr", "view", str(pull_number), "--json", "url,title,mergeCommit"))
     branch, clone = f"undo/pr-{pull_number}", target["cwd"]
-    git(target, clone, "fetch", "origin", "main")
+    git(target, clone, "fetch", "--no-write-fetch-head", "origin", "main")  # a review reads its own FETCH_HEAD there
     with tempfile.TemporaryDirectory(prefix="factory-undo-") as temporary:
         copy = str(Path(temporary) / "copy")
         git(target, clone, "worktree", "add", "--detach", copy, "origin/main")
         try:
-            done = git(target, copy, "revert", "--no-edit", *merged_commits(target, copy, pull).split(), check=False)
+            newest = git(target, copy, "rev-parse", "HEAD").stdout.strip()  # a job can fetch a newer main meanwhile
+            done = git(target, copy, "revert", "--no-edit", *merged_commits(target, copy, pull_number, pull["mergeCommit"]["oid"]), check=False)
             if done.returncode != 0:
                 clashing = git(target, copy, "diff", "--name-only", "--diff-filter=U").stdout.split("\n")
                 if any(clashing):
                     raise Refused(f"Later work touched the same lines, so nothing was pushed. These files clash: {', '.join(filter(None, clashing))}")
                 raise Refused(f"Nothing was pushed. Git could not undo it, perhaps main no longer has the change: {(done.stderr or done.stdout).strip()[:500]}")
-            files = git(target, copy, "diff", "--name-only", "origin/main", "HEAD").stdout.splitlines()
+            files = git(target, copy, "diff", "--name-only", newest, "HEAD").stdout.splitlines()
             if not files:
                 raise Refused("Main no longer has this change, so there is nothing to undo.")
             # A closed, unmerged try may have left the branch behind.
