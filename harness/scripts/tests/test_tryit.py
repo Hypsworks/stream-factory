@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
 """Tests for tryit.py (#140). The protected runs are real."""
-from __future__ import annotations
-
 import json
 import os
 import shutil
@@ -12,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).parent.parent))
+sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parent.parent)]
 
 import lib  # noqa: E402
 import run  # noqa: E402
@@ -61,10 +59,14 @@ class TryItTest(unittest.TestCase):
             self.assertIn("took longer than 1 seconds", self.tried("sleep 30"))
 
     def test_push_and_comment_are_only_written_down(self):
-        out = self.tried("git -C . push origin main >/dev/null && gh issue comment 1 --body hello", "gh issue view 1")
-        self.assertIn("Would have been sent:\ngit -C . push origin main\ngh issue comment 1 --body hello", out)
-        self.assertIn("[passed]", out)  # >/dev/null works too
-        self.assertIn("reading from GitHub is not possible", out)
+        out = self.tried("git -C . push origin main >/dev/null && gh -R o/r issue comment 1 --body hello",
+                         "gh api repos/o/r/comments -f body=hi && echo data | gh api -X PUT x --input -",
+                         "gh issue view 1 || gh api repos/o/r/issues")
+        self.assertIn("Would have been sent:\ngit -C . push origin main\ngh -R o/r issue comment 1 --body hello\n"
+                      "gh api repos/o/r/comments -f body=hi\ngh api -X PUT x --input -\ndata", out)
+        self.assertEqual(out.count("[passed]"), 2)  # >/dev/null works too
+        self.assertEqual(out.count("reading from GitHub is not possible"), 2)
+        self.assertIn("calls to Claude from inside this run are not built", out)
 
     def test_nothing_outside_the_copy_can_be_read_or_changed(self):
         secret = Path(__file__).resolve()  # stands for config.env: any file of the factory
@@ -78,23 +80,19 @@ class TryItTest(unittest.TestCase):
         out = self.tried("python3 -c 'import socket; socket.create_connection((\"1.1.1.1\", 443), 5)'")
         self.assertIn("Network is unreachable", out)
 
-    def test_without_protection_nothing_runs(self):
-        with mock.patch.object(tryit, "SANDBOX", "exit 1"):
-            material, report = tryit.run("140", issue("echo ran-anyway"), CONFIG)
-        self.assertIn("Not run:", report)
-        self.assertNotIn("$ echo", material)
-
-    def test_nothing_runs_with_a_channel_to_the_host(self):
-        with mock.patch.object(tryit, "HOST_CHANNEL", True), mock.patch.object(lib, "run") as started:
-            report = tryit.run("140", issue("echo ran-anyway"), CONFIG)[1]
-        self.assertIn("Not run:", report)
-        started.assert_not_called()
+    def test_without_protection_or_with_a_channel_to_the_host_nothing_runs(self):
+        for name, value in (("SANDBOX", "exit 1"), ("HOST_CHANNEL", True)):
+            with self.subTest(name), mock.patch.object(tryit, name, value):
+                material, report = tryit.run("140", issue("echo ran-anyway"), CONFIG)
+                self.assertIn("Not run:", report)
+                self.assertNotIn("$ echo", material)
 
     def test_keys_are_taken_out(self):
         text = ("own-secret-value ghp_abcdefghij1234567890 password=hunter2hunter2 https://me:pw@host/x "
-                "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI SECRET_KEY='django^x!9#abc' CLIENT_SECRET_VALUE: s3cr3tvalue")
+                "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI SECRET_KEY='django^x!9#abc' CLIENT_SECRET_VALUE: s3cr3tvalue "
+                "Authorization: token 0123456789abcdef \"Authorization\": \"Basic dXNlcjpwYXNz\"")
         cleaned = tryit.redact(text, CONFIG)
-        for key in ("own-secret", "ghp_", "hunter2", "me:pw", "wJalr", "django^", "s3cr3t"):
+        for key in ("own-secret", "ghp_", "hunter2", "me:pw", "wJalr", "django^", "s3cr3t", "012345", "dXNlcj"):
             self.assertNotIn(key, cleaned)
 
     def test_changed_text(self):

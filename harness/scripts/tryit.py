@@ -1,5 +1,4 @@
-"""Runs the commands under an issue's `## Try it` heading, walled off from everything else
-in Linux user, mount, network and process namespaces."""
+"""Runs the commands under an issue's `## Try it` heading in Linux namespaces, walled off."""
 from __future__ import annotations
 
 import hashlib
@@ -22,11 +21,16 @@ SENT = "factory: would have been sent"
 HOST_CHANNEL = "microsoft" in platform.release().lower() or os.path.exists("/dev/vsock")
 STANDINS = {
     "gh": r"""#!/bin/sh
+all="$*"
+while :; do case $1 in -R|--repo) shift 2 ;; -R*|--repo=*) shift ;; *) break ;; esac; done
 case "$1 $2" in
-  *" create"|*" comment"|*" edit"|*" close"|*" reopen"|*" merge"|*" review"|*" delete") echo "gh $*" >>/tmp/.sent ;;
-  *) echo "gh: reading from GitHub is not possible while trying a change out" >&2; exit 1 ;;
+  "api "*) case " $* " in *" -f"*|*" -F"*|*" --field"*|*" --raw-field"*|*" --input"*) ;;
+    *" -X GET "*|*" --method GET "*) read=1 ;; *" -X"*|*" --method"*) ;; *) read=1 ;; esac ;;
+  *" view"|*" list"|*" status"|*" diff"|*" checks"|"search "*|"status "*) read=1 ;;
 esac
-for a; do case $a in -|*=@-) cat >>/tmp/.sent ;; esac; done
+if [ "$read" ]; then echo "gh: reading from GitHub is not possible while trying a change out" >&2; exit 1; fi
+echo "gh $all" >>/tmp/.sent
+for a; do case $a in -|*=-|*=@-) cat >>/tmp/.sent ;; esac; done
 """,
     "git": r"""#!/bin/sh
 skip=
@@ -78,7 +82,8 @@ SECRET_RE = re.compile(
     r"|\beyJ[\w-]{10,}\.[\w-]+\.[\w-]+"
     r"|https://[\w.]*discord(?:app)?\.com/api/webhooks/\S+"
     r"|(?<=://)[^/\s:@]*:[^/\s@]+(?=@)"
-    r"|(?i:bearer\s+|(?:api[_-]?key|[_-]key|token|secret|passw(?:or)?d)[\w-]*[\"']?\s*[=:]\s*[\"']?)[^\s\"',;]{8,}", re.DOTALL)
+    r"|(?i:bearer\s+|authorization[\"']?\s*[=:]\s*[\"']?(?:[a-z]+\s+)?"
+    r"|(?:api[_-]?key|[_-]key|token|secret|passw(?:or)?d)[\w-]*[\"']?\s*[=:]\s*[\"']?)[^\s\"',;]{8,}", re.DOTALL)
 
 
 def redact(text: str, config: dict) -> str:
@@ -183,9 +188,9 @@ def run(issue, issue_text: str, config: dict) -> tuple[str, str]:
             parts.append(clean(f"Not run: this machine can't keep the commands protected. {problem}", 600))
         if len(todo) > MAX_COMMANDS:
             parts.append(f"Only the first {MAX_COMMANDS} commands are run.")
+        parts.append("Left to do: calls to Claude from inside this run are not built yet.")
         parts.append("Would have been sent:\n" + (clean(sent.strip(), keep) or "nothing"))
         return "\n\n".join(parts)
 
-    lib.log_event("try_it", issue, {"ran": len(done), "results": [outcome for _, outcome, _ in done],
-                                    "problem": redact(problem, config)})
+    lib.log_event("try_it", issue, {"results": [outcome for _, outcome, _ in done], "problem": redact(problem, config)})
     return shown(3000), "{0}\n{1}\n{0}".format("`" * 8, shown(600))

@@ -465,7 +465,6 @@ def review(alone: bool) -> int:
             ).stdout
             unapproved = tryit.changed(issue, issue_text)
         if gate_passed and tests_passed and check_code == 0 and not unapproved:
-            # First, while the copy is exactly the finished branch.
             material, tried = tryit.run(issue, issue_text, config)
             pre_fix_output = pre_fix_test_output(base, branch, changed_test_files(base, branch))
             doubts, about_tests = ask_jev(issue, base, branch, issue_text, config.get("TYPESAFE_API_KEY", ""))
