@@ -19,7 +19,7 @@ import gate
 import jev
 import lib
 import tryit
-from build import render
+from build import get_sent_back_feedback, render
 from lib import npm_scripts
 
 try:
@@ -297,6 +297,18 @@ def report(issue, base: str, branch: str, checked: bool, doubts: dict[str, float
     return "\n".join(lines)
 
 
+def earlier_reasons(issue) -> str:
+    """What earlier rounds were sent back for, by the factory or by a person, or "" on a first try."""
+    reasons = [e["reason"] for e in lib.issue_events(issue)
+               if e.get("event") in ("verify_reject_retry", "verify_reject_final") and e.get("reason")]
+    person = get_sent_back_feedback(issue)
+    for reason in reasons:  # our own rejections are comments too: once is enough
+        person = person.replace(reason, "")
+    if person.strip():
+        reasons.append(f"Sent back by a person:\n{person.strip()}")
+    return "\n\n".join(reasons)
+
+
 def reject(issue, config: dict, reason: str) -> int:
     """Send the work back to the Builder, or to a person once retries run out."""
     new_retry, tries = lib.get_retry_count(issue) + 1, lib.cfg_int(config, "MAX_RETRIES")
@@ -479,6 +491,7 @@ def review(alone: bool) -> int:
                 "PRE_FIX_TEST_OUTPUT": pre_fix_output,
                 "GATE_RESULT": "PASS",
                 "TRIED": material,
+                "EARLIER": earlier_reasons(issue),
                 "DOUBTS": "\n".join(f"- {point}" for point in doubts or []) or "none",
                 "SCREENSHOTS": ", ".join(f"{SCREENSHOT_DIR}/{name}" for name in pictures) or "none",
             }

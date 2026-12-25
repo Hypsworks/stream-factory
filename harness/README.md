@@ -89,7 +89,9 @@ connectors and no MCP servers. The target repo's own `CLAUDE.md` still applies.
 
 A retry resumes the Builder's previous Claude session, so it remembers what it
 already tried. If that session is gone, it starts a new one with the rejection
-reasons only. The Verifier always starts fresh.
+reasons only. The Verifier always starts fresh, but on a retry it is told what
+earlier rounds were sent back for, to check that each is really fixed. A rejection
+lists every problem it found, the most serious first.
 
 To feed in a new feature request at any time:
 ```bash
