@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 import lib
+import tryit
 
 
 def _numstat_total(base: str, ref: str) -> int:
@@ -76,7 +77,7 @@ def check_gate(issue, branch: str, base: str, config: dict) -> tuple[bool, str]:
         except json.JSONDecodeError:
             scripts = {}
         if "lint" in scripts:
-            lint = lib.run(["npm", "run", "lint"])
+            lint = tryit.project_run(["npm", "run", "lint"])[0]  # closed off: the change can bring its own lint script
             if lint.returncode != 0:
                 tail = "\n".join((lint.stdout + lint.stderr).splitlines()[-5:])
                 return False, f"lint failed: {tail}"
