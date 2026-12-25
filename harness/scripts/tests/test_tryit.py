@@ -172,12 +172,10 @@ class ProjectRunTest(unittest.TestCase):
         self.assertFalse(Path("made").exists())  # it ran on a duplicate
 
     def test_no_internet_but_a_local_server_works(self):
-        code, out, _ = self.run_code("import socket; socket.create_connection(('1.1.1.1', 443), 5)")
-        self.assertIn("Network is unreachable", out)
-        code, out, _ = self.run_code(
-            "import socket\nserver = socket.create_server(('127.0.0.1', 0))\n"
-            "socket.create_connection(server.getsockname(), 5)\nprint('served')")
-        self.assertEqual((code, out), (0, "served\n"))
+        _, out, _ = self.run_code(
+            "import socket\nserver = socket.create_server(('127.0.0.1', 0))\nsocket.create_connection(server.getsockname(), 5)\n"
+            "print('served', flush=True)\nsocket.create_connection(('1.1.1.1', 443), 5)")
+        self.assertRegex(out, r"(?s)^served\n.*Network is unreachable")
 
     def test_pictures_come_back_but_never_through_a_link(self):
         Path("shots").symlink_to(self.tmp)  # as a branch could commit it
@@ -187,18 +185,23 @@ class ProjectRunTest(unittest.TestCase):
         self.assertEqual(pictures, {"a.png": b"seen"})
         self.assertFalse((self.tmp / "a.png").exists())
 
-    def test_a_committed_link_as_node_modules_is_not_opened(self):
-        subprocess.run(["git", "init", "-q"], check=True)
-        Path("node_modules").symlink_to(self.tmp)
-        subprocess.run(["git", "add", "node_modules"], check=True)
-        _, out, _ = self.run_code(f"import os; print(os.path.exists({str(self.tmp / 'secret')!r}))")
-        self.assertEqual(out, "False\n")
+    def test_it_runs_as_an_ordinary_user_and_real_root_cannot_write_to_the_system(self):
+        with mock.patch.object(tryit.os, "getuid", return_value=0):  # as if the factory ran as root
+            code, out, _ = self.run_code(
+                "import os, subprocess\n"
+                "print(os.getuid(), subprocess.run(['unshare', '--user', '--map-root-user', 'true']).returncode,\n"
+                "      [os.statvfs('/proc/' + f).f_flag & os.ST_RDONLY for f in ('sys', 'sysrq-trigger')])")
+        self.assertEqual((code, out), (0, "1000 0 [1, 1]\n"))
 
-    def test_it_runs_as_an_ordinary_user_who_can_still_make_a_sandbox(self):
-        code, out, _ = self.run_code(
-            "import os, subprocess\n"
-            "print(os.getuid() != 0, subprocess.run(['unshare', '--user', '--map-root-user', 'true']).returncode)")
-        self.assertEqual((code, out), (0, "True 0\n"))
+    def test_committed_files_are_there_but_a_committed_node_modules_link_is_not_opened(self):
+        for name in ("fixtures/config.env", "fixtures/node_modules/a", "config.env", "other/config.env"):
+            Path(name).parent.mkdir(parents=True, exist_ok=True)
+            Path(name).write_text("x", encoding="utf-8")
+        Path("node_modules").symlink_to(self.tmp)
+        subprocess.run("git init -q && git add fixtures node_modules", shell=True, check=True)
+        _, out, _ = self.run_code("import os, pathlib; print(sorted(str(p) for p in pathlib.Path().rglob('*') if p.is_file()),\n"
+                                  f"os.path.exists({str(self.tmp / 'secret')!r}))")
+        self.assertEqual(out, "['fixtures/config.env', 'fixtures/node_modules/a'] False\n")
 
     def test_a_browser_with_its_own_sandbox_saves_a_picture(self):
         cached = Path.home().glob(".cache/puppeteer/chrome/*/chrome-linux64/chrome")
@@ -219,27 +222,30 @@ class ProjectRunTest(unittest.TestCase):
             (folder / "packages" / "pkg" / "name").write_text(text, encoding="utf-8")
         (repo / "node_modules").mkdir()
         (repo / "node_modules" / "pkg").symlink_to("../packages/pkg")
+        (repo / "packages/pkg/node_modules").mkdir()  # the package's own dependency
+        (repo / "packages/pkg/node_modules/dep").write_text("its-own", encoding="utf-8")
         Path("node_modules").symlink_to(repo / "node_modules")  # as the review's copy has it
-        _, out, _ = self.run_code("print(open('node_modules/pkg/name').read())\nopen('node_modules/new', 'w')")
-        self.assertIn("branch", out)
+        _, out, _ = self.run_code("for f in ('name', 'node_modules/dep'): print(open('node_modules/pkg/' + f).read())\n"
+                                  "open('node_modules/new', 'w')")
+        self.assertIn("branch\nits-own\n", out)
         self.assertIn("Read-only file system", out)
 
     def test_only_the_install_folder_of_a_program_is_shown(self):
         home = self.tmp / "home"
         node = home / ".local/share/pnpm/nodejs/1/bin/node"  # pnpm's layout
-        loose = home / ".config/tool/python"
-        for file in (node, loose):
+        loose, python = home / ".config/tool/npm", home / ".pyenv/versions/3/bin/python"
+        shim, pyenv = home / ".local/share/pnpm/node", home / ".pyenv/shims/python"
+        for file in (node, loose, python, pyenv):
             file.parent.mkdir(parents=True)
-            file.write_text("", encoding="utf-8")
-        shim = home / ".local/share/pnpm/node"
+            file.write_text(f"#!/bin/sh\necho {python}\n" if file == pyenv else "", encoding="utf-8")
+        pyenv.chmod(0o755)  # a script that starts the real one, as pyenv's is
         shim.symlink_to(node)
-        (self.tmp / "tools").mkdir()
         with mock.patch.object(Path, "home", return_value=home), \
-             mock.patch.object(tryit.shutil, "which", {"node": str(shim), "python": str(loose)}.get):
-            folders, env = tryit._installed(self.tmp / "tools")
+             mock.patch.object(tryit.shutil, "which", {"node": str(shim), "npm": str(loose), "python": str(pyenv)}.get):
+            folders, env = tryit._installed(self.tmp)
         shown = [Path(f) for f in folders if Path(f).is_relative_to(home)]
-        self.assertEqual(shown, [loose, node.parent.parent])
-        self.assertEqual((self.tmp / "tools" / "node").resolve(), node)
+        self.assertEqual(shown, [loose, node.parent.parent, python.parent.parent])
+        self.assertEqual(((self.tmp / "node").resolve(), (self.tmp / "python").resolve()), (node, python))
         self.assertEqual(env["PATH"].split(":")[:2], ["/factory-bin", str(node.parent)])
 
     def test_time_limit_and_merged_output(self):
@@ -265,7 +271,12 @@ class UnprotectedReviewTest(test_verify._MainPipelineTestBase):
     retry_label = ""
     auto_merge = "false"
 
-    def test_the_work_stops_for_a_person(self):
+    def test_it_stops_for_a_person_and_the_report_says_when_it_ran_open(self):
+        for opened in (False, True):
+            with mock.patch.object(tryit, "ran_open", opened):
+                self.assertEqual(self._run_main(), 0)
+            self.assertEqual("ran without protection" in self._gh_call("gh", "issue", "comment")[-1], opened)
+            self.gh_calls, self.claude_calls = [], 0
         with mock.patch.object(tryit, "project_run", side_effect=tryit.Unprotected("no namespaces")):
             self.assertEqual(self._run_main(), 1)
         said = self._gh_call("gh", "issue", "comment")[-1]
@@ -273,14 +284,6 @@ class UnprotectedReviewTest(test_verify._MainPipelineTestBase):
         self.assertIn("no namespaces", said)
         self.assertEqual(self.claude_calls, 0)
         self.assertIsNotNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", "state:needs-human"))
-
-    def test_the_report_says_when_it_ran_open(self):
-        for opened in (False, True):
-            self.gh_calls = []
-            with mock.patch.object(tryit, "ran_open", opened):
-                self.assertEqual(self._run_main(), 0)
-            said = self._gh_call("gh", "issue", "comment")[-1]
-            self.assertEqual("ran without protection" in said, opened)
 
 
 class ReviewTest(test_verify._MainPipelineTestBase):

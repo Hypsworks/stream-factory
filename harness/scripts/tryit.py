@@ -1,5 +1,4 @@
-"""Runs a project's code in Linux namespaces, walled off: its tests, check and prove, and the
-commands under an issue's `## Try it` heading."""
+"""Runs the commands under an issue's `## Try it` heading in Linux namespaces, walled off."""
 import argparse
 import hashlib
 import http.server
@@ -104,9 +103,11 @@ mount -t tmpfs -o mode=755 tmpfs dev
 for n in null zero random urandom; do touch dev/$n; mount --bind /dev/$n dev/$n; done
 ln -s /proc/self/fd dev/fd
 for n in 0:stdin 1:stdout 2:stderr; do ln -s fd/${n%:*} dev/${n#*:}; done
-mkdir dev/shm
-mount -t tmpfs -o size=512m,mode=1777 tmpfs dev/shm  # browsers need it
+mkdir dev/shm; mount -t tmpfs -o size=512m,mode=1777 tmpfs dev/shm  # browsers need it
 mount -t proc -o "$([ "$7" ] && echo rw || echo ro)" proc proc  # rw to map a user, see below
+for f in ${8:+bus fs irq sys sysrq-trigger}; do  # real root owns these, whatever user it is shown as
+  if [ -e proc/$f ]; then mount --rbind proc/$f proc/$f; mount -o remount,bind,ro proc/$f; fi
+done
 mount --rbind "$copy" work
 if [ -d "$(dirname "$root")/calls" ]; then mount --rbind "$(dirname "$root")/calls" factory-calls; fi
 # One folder or file a line, all read only, at its own path unless a tab and another one follow.
@@ -157,29 +158,45 @@ class Unprotected(Exception):
 ran_open = False  # set once something ran without protection, for the report
 
 
-def _wall(root: Path, work: Path, tools: Path, readonly: list[str], seconds: int, command: str,
-          net: bool = False, direct: bool = False) -> list[str]:
-    """The arguments that run a shell command walled off. net leaves the network on, direct the output as it is."""
-    return ["unshare", "--user", "--map-root-user", "--mount", *([] if net else ["--net"]), "--ipc", "--pid", "--fork",
+def _wall(root: Path, work: Path, tools: Path, readonly: list[str], seconds: int, command: str, direct: bool = False) -> list[str]:
+    """The arguments that run a shell command walled off, without network. direct gives its output as it comes."""
+    return ["unshare", "--user", "--map-root-user", "--mount", "--net", "--ipc", "--pid", "--fork",
             "--kill-child", sys.executable, "-I", "-c", GUARD, "sh", "-c", SANDBOX, "sh", str(root), str(work), str(tools),
-            "\n".join(readonly), str(seconds), command, *([str(os.getuid() or 1000)] if direct else [])]
+            "\n".join(readonly), str(seconds), command,
+            *([str(os.getuid() or 1000), "" if os.getuid() else "root"] if direct else [])]
 
 
-def _duplicate(work: Path) -> str:
-    """Copy the current folder to work. Returns the mount line for its installed packages, or ""."""
-    shutil.copytree(".", work, symlinks=True,
-                    ignore=shutil.ignore_patterns(".git", "node_modules", ".harness", "config.env"))
-    modules = Path("node_modules")
-    # A link the branch committed itself could point anywhere, so only one git doesn't know is followed.
-    if not modules.is_dir() or modules.is_symlink() and lib.run(["git", "ls-files", "--error-unmatch", "node_modules"]).returncode == 0:
-        return ""
-    (work / "node_modules").mkdir()  # mounted inside the copy, so a workspace link (../packages/x) stays in it
-    return f"{modules.resolve()}\twork/node_modules"
+def _duplicate(work: Path) -> list[str]:
+    """Copy the current folder to work. Returns the mount lines for its installed packages."""
+    tracked = set()  # what git tracks is part of the project, whatever its name
+    for name in lib.run(["git", "ls-files", "-z"]).stdout.split("\0"):
+        tracked |= {Path(name), *Path(name).parents}
+    shutil.copytree(".", work, symlinks=True, ignore=lambda folder, names: [
+        n for n in names if n == ".git" or n in ("node_modules", ".harness", "config.env") and Path(folder, n) not in tracked])
+    modules, mounts = Path("node_modules"), []
+    if modules in tracked or not modules.is_dir():  # a link the branch committed could point anywhere
+        return mounts
+    real = modules.resolve()
+    for folder, names, _ in os.walk(work):  # a workspace's packages can have their own, next to them
+        names[:] = [n for n in names if n != "node_modules"]
+        at = Path(folder).relative_to(work) / "node_modules"
+        source = real.parent / at
+        if source.is_dir() and source.resolve().is_relative_to(real.parent) and not os.path.lexists(work / at):
+            (work / at).mkdir()  # mounted inside the copy, so a workspace link (../packages/x) stays in it
+            mounts.append(f"{source.resolve()}\twork/{at.as_posix()}")
+    return mounts
+
+
+def _program(found: str, *ask: str) -> str:
+    """What really runs: a version manager's shim (pyenv, Volta) only starts another program."""
+    try:
+        return lib.run([found, *ask], timeout=30).stdout.strip() or found
+    except (OSError, subprocess.SubprocessError):
+        return found
 
 
 def _installed(tools: Path) -> tuple[list[str], dict[str, str]]:
-    """What a test run needs from outside /usr (Python packages, browsers, node), and its environment.
-    Links to programs found elsewhere are put in tools, which is on the PATH."""
+    """What a test run needs from outside /usr, and its environment. Links to programs go in tools."""
     home, bins = Path.home().resolve(), ["/factory-bin"]
 
     def private(folder) -> bool:  # holds keys or app data, or is inside a folder of keys
@@ -192,32 +209,39 @@ def _installed(tools: Path) -> tuple[list[str], dict[str, str]]:
     for name, cache in (("PLAYWRIGHT_BROWSERS_PATH", "ms-playwright"), ("PUPPETEER_CACHE_DIR", "puppeteer")):
         env[name] = os.environ.get(name) or str(home / ".cache" / cache)
         folders.append(env[name])
+    ask = {"node": ("-p", "process.execPath"), "python": ("-I", "-c", "import sys; print(sys.executable)")}
+    node_npm = None  # the npm next to the node a shim started
     for name in ("node", "npm", "python"):
         if not (found := shutil.which(name)):
             continue
-        real, venv = Path(found).resolve(), Path(found).parent.parent
-        if (venv / "pyvenv.cfg").is_file():
+        program = _program(found, *ask[name]) if name in ask else found
+        if name == "npm" and node_npm and node_npm.exists():
+            program = str(node_npm)
+        real, venv = Path(program).resolve(), Path(program).parent.parent
+        moved = real != Path(found).resolve()
+        if name == "node" and moved:
+            node_npm = Path(program).parent / "npm"
+        is_venv = (venv / "pyvenv.cfg").is_file()
+        if is_venv:
             folders.append(venv)
-            bins.append(Path(found).parent)
-        if real.is_relative_to("/usr"):
+            bins.append(Path(program).parent)
+        if not real.is_relative_to("/usr"):
+            install = real.parent.parent
+            if real.parent.name == "bin" and not private(install):
+                bins.append(real.parent)  # npx and the like
+            else:
+                install = real  # not an install folder, or one with more in it: the program alone
+            folders.append(install)
+        elif not moved:
             continue
-        install = real.parent.parent
-        if real.parent.name == "bin" and not private(install):
-            bins.append(real.parent)  # npx and the like
-        else:
-            install = real  # not an install folder, or one with more in it: the program alone
-        folders.append(install)
-        if not (venv / "pyvenv.cfg").is_file():
+        if not is_venv:
             (tools / name).symlink_to(real)
     env["PATH"] = ":".join(dict.fromkeys([*map(str, bins), "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"]))
-    # Sorted: outer folders first.
-    return sorted({str(f) for f in folders if Path(f).exists() and not private(f)}), env
+    return sorted({str(f) for f in folders if Path(f).exists() and not private(f)}), env  # outer folders first
 
 
 def _pictures(folder: Path) -> dict[str, bytes]:  # the project's code made these: a link must not be followed
-    if folder.is_symlink():
-        return {}
-    return {f.name: f.read_bytes() for f in sorted(folder.glob("*.png")) if f.is_file() and not f.is_symlink()}
+    return {f.name: f.read_bytes() for f in sorted(folder.glob("*.png")) if not folder.is_symlink() and f.is_file() and not f.is_symlink()}
 
 
 _MERGED = {"capture_output": False, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
@@ -252,8 +276,7 @@ def project_run(cmd: list[str], shots: str = "", merge: bool = False) -> tuple[s
                         (work / shots).unlink()
                     (work / shots).mkdir(exist_ok=True)
                     env["SCREENSHOTS"] = f"/work/{shots}"
-                # lib.run has the time limit and halt.lock; the one inside is only a backstop.
-                wall = _wall(root, work, tools, [modules, *folders], lib.MAX_RUN_SECONDS + 60, shlex.join(cmd), direct=True)
+                wall = _wall(root, work, tools, [*modules, *folders], lib.MAX_RUN_SECONDS + 60, shlex.join(cmd), direct=True)
                 result = lib.run(wall, until_halted=True, env=env, stdin=subprocess.DEVNULL, **(_MERGED if merge else {}))
                 _, started, output = (result.stdout or "").partition(STARTED + "\n")
                 if started or lib.is_halted():
@@ -453,8 +476,9 @@ class _Calls:
             *(["--allowedTools", ",".join(rules)] if rules else []), "--disallowedTools", ",".join(["Read(//proc/**)", *denied]),
             "--setting-sources", "user", "--strict-mcp-config", *system, "--output-format", "json",
             *(["--model", self.config["CLAUDE_MODEL"]] if self.config.get("CLAUDE_MODEL") else [])])
-        wall = _wall(folder / "root", self.scratch / "work", folder / "tools",
-                     [] if str(claude).startswith("/usr/") else [str(claude.parent)], CALL_SECONDS, command, net=True)
+        wall = ["unshare", "--user", "--map-root-user", "--mount", "--ipc", "--pid", "--fork", "--kill-child", sys.executable, "-I", "-c", GUARD,
+                "sh", "-c", SANDBOX, "sh", str(folder / "root"), str(self.scratch / "work"), str(folder / "tools"),
+                "" if str(claude).startswith("/usr/") else str(claude.parent), str(CALL_SECONDS), command]
         stand_in = secrets.token_hex(16)  # all Claude ever has, and only the relay of this call takes it
         header, kind = ("x-api-key", "") if name == "ANTHROPIC_API_KEY" else ("authorization", "Bearer ")
         relay = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Relay)
@@ -494,7 +518,7 @@ def _execute(todo: list[str], scratch: Path) -> tuple[list[tuple[str, str, str]]
     env = {"PATH": "/factory-bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/tmp", "LANG": "C.UTF-8"}
     for command in todo:
         started = time.monotonic()
-        result = lib.run(_wall(root, work, tools, [modules], SECONDS, command), until_halted=True, env=env,
+        result = lib.run(_wall(root, work, tools, modules, SECONDS, command), until_halted=True, env=env,
                          stdin=subprocess.DEVNULL)
         marker, _, output = (result.stdout or "").partition("\n")
         if marker != STARTED:

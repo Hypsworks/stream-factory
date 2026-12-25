@@ -35,8 +35,7 @@ import lib  # noqa: E402
 import verify  # noqa: E402
 
 
-def _run_openly(test):
-    """These tests are about other things than the protection (test_tryit.py), and stand in for lib.run."""
+def _run_openly(test):  # the protection is tested in test_tryit.py, and these tests stand in for lib.run
     patched = mock.patch.object(verify.tryit, "project_run", verify.tryit.open_run)
     patched.start()
     test.addCleanup(patched.stop)

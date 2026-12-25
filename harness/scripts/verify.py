@@ -107,8 +107,7 @@ def run_repo_check(changed: list[str]) -> tuple[int, str, dict[str, bytes]]:
         folder.unlink()
     folder.mkdir(exist_ok=True)
     for name, data in pictures.items():
-        if (folder / name).is_symlink():
-            (folder / name).unlink()
+        (folder / name).unlink(missing_ok=True)  # a link is replaced, not written through
         (folder / name).write_bytes(data)
     return result.returncode, result.stdout + result.stderr, pictures
 
