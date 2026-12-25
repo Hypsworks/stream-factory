@@ -26,6 +26,7 @@ def issue(*lines: str) -> str:
     return "Title\n\n## Try it\n```\n" + "\n".join(lines) + "\n```\n## Later\n```\nfalse\n```\n"
 
 
+@mock.patch.object(tryit, "HOST_CHANNEL", False)  # to test the protection, with these harmless commands
 class TryItTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -83,10 +84,17 @@ class TryItTest(unittest.TestCase):
         self.assertIn("Not run:", report)
         self.assertNotIn("$ echo", material)
 
+    def test_nothing_runs_with_a_channel_to_the_host(self):
+        with mock.patch.object(tryit, "HOST_CHANNEL", True), mock.patch.object(lib, "run") as started:
+            report = tryit.run("140", issue("echo ran-anyway"), CONFIG)[1]
+        self.assertIn("Not run:", report)
+        started.assert_not_called()
+
     def test_keys_are_taken_out(self):
-        text = "own-secret-value ghp_abcdefghij1234567890 password=hunter2hunter2 https://me:pw@host/x"
+        text = ("own-secret-value ghp_abcdefghij1234567890 password=hunter2hunter2 https://me:pw@host/x "
+                "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI SECRET_KEY='django^x!9#abc' CLIENT_SECRET_VALUE: s3cr3tvalue")
         cleaned = tryit.redact(text, CONFIG)
-        for key in ("own-secret", "ghp_", "hunter2", "me:pw"):
+        for key in ("own-secret", "ghp_", "hunter2", "me:pw", "wJalr", "django^", "s3cr3t"):
             self.assertNotIn(key, cleaned)
 
     def test_changed_text(self):
@@ -129,7 +137,3 @@ class ReviewTest(test_verify._MainPipelineTestBase):
         tried.assert_not_called()
         self.assertEqual(self.claude_calls, 0)
         self.assertIsNotNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", "state:needs-human"))
-
-
-if __name__ == "__main__":
-    unittest.main()

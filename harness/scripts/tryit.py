@@ -3,6 +3,8 @@ in Linux user, mount, network and process namespaces."""
 from __future__ import annotations
 
 import hashlib
+import os
+import platform
 import re
 import shutil
 import subprocess
@@ -16,6 +18,8 @@ SECONDS = 120  # for one command
 MAX_COMMANDS = 10
 STARTED = "factory: protected"  # printed only once every protection is in place
 SENT = "factory: would have been sent"
+# WSL and virtual machines can reach their host over a channel (vsock) that a network namespace doesn't cut.
+HOST_CHANNEL = "microsoft" in platform.release().lower() or os.path.exists("/dev/vsock")
 STANDINS = {
     "gh": r"""#!/bin/sh
 case "$1 $2" in
@@ -74,7 +78,7 @@ SECRET_RE = re.compile(
     r"|\beyJ[\w-]{10,}\.[\w-]+\.[\w-]+"
     r"|https://[\w.]*discord(?:app)?\.com/api/webhooks/\S+"
     r"|(?<=://)[^/\s:@]*:[^/\s@]+(?=@)"
-    r"|(?i:bearer\s+|(?:api[_-]?key|token|secret|passw(?:or)?d)[\"']?\s*[=:]\s*[\"']?)[\w./+-]{8,}", re.DOTALL)
+    r"|(?i:bearer\s+|(?:api[_-]?key|[_-]key|token|secret|passw(?:or)?d)[\w-]*[\"']?\s*[=:]\s*[\"']?)[^\s\"',;]{8,}", re.DOTALL)
 
 
 def redact(text: str, config: dict) -> str:
@@ -125,8 +129,8 @@ def changed(issue, text: str) -> bool:
 def _execute(todo: list[str], scratch: Path) -> tuple[list[tuple[str, str, str]], str, str]:
     """(command, result, output) for each, what would have been sent, and why they could not run, or ""."""
     done, sent = [], ""
-    if not shutil.which("unshare") or not shutil.which("setpriv"):
-        return done, sent, "`unshare` and `setpriv` (Linux) are needed"
+    if HOST_CHANNEL or not shutil.which("unshare") or not shutil.which("setpriv"):
+        return done, sent, "It needs Linux with `unshare` and `setpriv`, not under WSL or with a channel to a host (/dev/vsock)."
     work, root, tools = scratch / "work", scratch / "root", scratch / "bin"
     shutil.copytree(".", work, symlinks=True,
                     ignore=shutil.ignore_patterns(".git", "node_modules", ".harness", "config.env"))
