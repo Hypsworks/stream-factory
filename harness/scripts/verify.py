@@ -136,7 +136,7 @@ def test_together(branch_sha: str, main_sha: str, changed: list[str], prove: boo
     switch_to(main_sha)
     existing = [f for f in changed if Path(f).is_file()]  # the job's new files are not on main
     # Without any tests on main (this job adds the first), main is not what is broken.
-    alone = "" if name == TESTS and detect_test_cmd() is None else run_checks([name], existing)
+    alone = "" if name == TESTS and not detect_test_cmd() else run_checks([name], existing)
     if alone and alone[0]:
         return "stop", f"main (`{main_sha[:7]}`) fails {name} by itself, so this is not the job's fault", alone[2]
     return "reject", f"{newest}, {name} failed, though the branch by itself passed", output
