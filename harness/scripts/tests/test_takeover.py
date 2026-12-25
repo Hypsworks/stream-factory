@@ -83,6 +83,29 @@ class TakeoverTest(unittest.TestCase):
         self.assertLess(start, undo.index("http://localhost:8791/issue/"))
         self.assertIn("gh pr merge U", undo)
 
+    def part(self, heading: str) -> str:
+        return self.page.split(f"\n## {heading}")[1].split("\n## ")[0]
+
+    def test_a_branch_held_by_a_cut_off_review_is_freed_before_finishing_or_dropping(self):
+        text = self.part("4. ")
+        self.assertLess(text.index("git worktree remove --force"), text.index("**Finish it.**"))
+        self.assertLess(text.index("**Finish it.**"), text.index("**Or drop it.**"))
+
+    def test_starting_again_has_every_command_also_for_a_factory_started_by_hand(self):
+        text = self.part("6. ")
+        for command in ("git stash push -u", "gh issue edit N --add-label state:ready --remove-label state:in-progress",
+                        "factory on", "systemctl start stream-factory-page", "rm .harness/halt.lock"):
+            self.assertIn(command, text)
+        started = re.search(r"python3 (/\S+/run\.py)", text)[1]
+        self.assertIn(f"ExecStart=/usr/bin/python3 {started}\n", read("service/stream-factory.service"))
+        self.assertIn('print("OK")', read("scripts/overseer.py"))
+
+    def test_each_login_says_where_to_withdraw_it(self):
+        text = self.part("If a login may have leaked")
+        for place in ("github.com/settings/applications", "github.com/settings/keys", "claude.ai/settings/",
+                      "console.typesafe.ai", "Webhooks"):
+            self.assertIn(place, text)
+
     def test_it_fits_on_two_printed_pages(self):
         text = []
         for n, part in enumerate(self.page.split("```")):  # every second part is code, which keeps its lines
