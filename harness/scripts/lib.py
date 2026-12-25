@@ -441,6 +441,12 @@ def is_test_file(path: str) -> bool:
 
 # --- config.env loader ---
 
+# Quotes only count when the value starts with one: an apostrophe inside an
+# unquoted value must not swallow the comment behind it.
+QUOTED_VALUE_RE = re.compile(r"""[^=#]*=\s*(?:"[^"]*"|'[^']*')""")
+COMMENT_RE = re.compile(r"(?<!\S)#")  # at the start of a line or after a space
+
+
 def load_config(path, own_on_top: bool = True) -> dict[str, str]:
     """Parses the existing KEY=VALUE config.env format (kept as-is so the
     file stays human-editable and compatible with the bash-era docs).
@@ -450,7 +456,9 @@ def load_config(path, own_on_top: bool = True) -> dict[str, str]:
     if REPO_CONFIG and own_on_top:
         lines +=Path(REPO_CONFIG).read_text(encoding="utf-8").splitlines()
     for raw_line in lines:
-        line = raw_line.split("#", 1)[0].strip()
+        quoted = QUOTED_VALUE_RE.match(raw_line)
+        comment = COMMENT_RE.search(raw_line, quoted.end() if quoted else 0)
+        line = raw_line[:comment.start() if comment else None].strip()
         if not line or "=" not in line:
             continue
         key, _, value = line.partition("=")
