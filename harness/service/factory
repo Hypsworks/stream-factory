@@ -1,5 +1,5 @@
 #!/bin/bash
-# factory on | off | status | update   (run as root)
+# factory on | off | status | update | back   (run as root)
 LOCK=/home/factory/factory/.harness/halt.lock
 HOME_DIR=/opt/test-harness
 
@@ -19,12 +19,18 @@ use_service_files() {  # "install" makes new files, so this running script isn't
     echo "The page could not be started. The factory itself is fine."
 }
 
-update() {
-  local new was_on=""
+update() {  # with "back": installs the version before the last update instead, so a second time undoes it
+  local new was_on="" did="Updated"
   new=$(mktemp -d "$HOME_DIR/new.XXXXXX") || return 1
   trap "rm -rf '$new'" EXIT
-  curl -fsSL https://github.com/Hypsworks/stream-factory/archive/refs/heads/main.tar.gz -o "$new/main.tar.gz" &&
-    tar xzf "$new/main.tar.gz" -C "$new" --strip-components=1 --no-same-owner &&
+  if [ "$1" = back ]; then
+    did="Went back"
+    [ -d "$HOME_DIR/previous" ] || { echo "There is no earlier version here. Nothing was changed."; return 1; }
+    cp -rp "$HOME_DIR/previous" "$new/harness" && rm -rf "$new/harness/repos"  # today's settings are kept
+  else
+    curl -fsSL https://github.com/Hypsworks/stream-factory/archive/refs/heads/main.tar.gz -o "$new/main.tar.gz" &&
+      tar xzf "$new/main.tar.gz" -C "$new" --strip-components=1 --no-same-owner
+  fi &&
     [ -f "$new/harness/scripts/run.py" ] && [ -f "$new/harness/service/factory" ] &&
     cp -p "$HOME_DIR/harness/config.env" "$new/harness/" && cp -rp "$HOME_DIR/harness/repos" "$new/harness/" ||
     { echo "Could not get the new version ready. Nothing was changed."; return 1; }
@@ -44,14 +50,14 @@ update() {
   fi
   mv "$new/harness" "$HOME_DIR/harness" && use_service_files
   local installed=$?
-  if [ $installed = 0 ] && [ -z "$was_on" ]; then echo "Updated. It was off, so the new version has not been started yet."; return 0; fi
+  if [ $installed = 0 ] && [ -z "$was_on" ]; then echo "$did. It was off, so this version has not been started yet."; return 0; fi
   if [ $installed = 0 ]; then
     turn_on
     sleep 20  # long enough for a first look at every repo
-    if systemctl is-active -q stream-factory && [ ! -e "$LOCK" ]; then echo "Updated. The version before it is in $HOME_DIR/previous."; return 0; fi
+    if systemctl is-active -q stream-factory && [ ! -e "$LOCK" ]; then echo "$did. The version before it is in $HOME_DIR/previous."; return 0; fi
   fi
 
-  echo "The new version did not start: $(cat "$LOCK" 2>/dev/null || echo "see journalctl -u stream-factory"). Putting the previous one back."
+  echo "That version did not start: $(cat "$LOCK" 2>/dev/null || echo "see journalctl -u stream-factory"). Putting the previous one back."
   systemctl stop stream-factory
   rm -rf "$HOME_DIR/failed"
   [ ! -e "$HOME_DIR/harness" ] || mv "$HOME_DIR/harness" "$HOME_DIR/failed"
@@ -65,8 +71,8 @@ case "$1" in
   on) turn_on ;;
   off) systemctl is-active -q stream-factory && echo "turned off by hand" > "$LOCK" ;;
   status) ;;
-  update) update; CODE=$? ;;
-  *) echo "usage: factory on|off|status|update"; exit 2 ;;
+  update|back) update "$1"; CODE=$? ;;
+  *) echo "usage: factory on|off|status|update|back"; exit 2 ;;
 esac
 if [ -e "$LOCK" ] && systemctl is-active -q stream-factory; then echo "The factory is stopping."
 elif [ -e "$LOCK" ]; then echo "The factory is OFF: $(cat "$LOCK")"
