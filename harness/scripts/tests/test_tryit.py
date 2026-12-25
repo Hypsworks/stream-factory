@@ -237,6 +237,12 @@ class ProjectRunTest(unittest.TestCase):
                 "subprocess.run(['/opt/chrome-headless-shell/chrome-headless-shell', os.environ['SCREENSHOTS'] + '/a.png'])", shots="shots")
         self.assertEqual((out, pictures), ("['chrome-headless-shell']\n", {"a.png": b"picture\n"}))
 
+    def test_the_public_certificates_are_there_and_no_private_keys(self):
+        if not os.path.isdir("/etc/ssl/certs"):
+            self.skipTest("no certificates on this machine")
+        _, out, _ = self.run_code("import os\nprint(os.listdir('/etc/ssl'), len(os.listdir('/etc/ssl/certs')))")
+        self.assertEqual(out, f"['certs'] {len(os.listdir('/etc/ssl/certs'))}\n")
+
     def test_a_real_browser_with_its_own_sandbox_saves_a_picture(self):
         paths = ("/opt/chrome-headless-shell/chrome-headless-shell", "/usr/bin/google-chrome", "/usr/bin/chromium")
         browser = next(filter(os.path.exists, paths), None)

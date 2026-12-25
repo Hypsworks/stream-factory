@@ -92,8 +92,9 @@ for d in /bin /sbin /lib /lib32 /lib64; do
   if [ -L $d ]; then ln -s "$(readlink $d)" ".$d"; elif [ -d $d ]; then mkdir ".$d"; mount --rbind $d ".$d"; fi
 done
 mount --rbind /usr usr
-# Of /opt only the browsers: the factory and its keys can be there. Browsers and workerd ask how many processors there are.
-for f in /etc/alternatives /etc/ld.so.cache /etc/passwd /etc/group /etc/hosts /etc/nsswitch.conf /etc/localtime /etc/fonts \
+# Of /opt only the browsers: the factory and its keys can be there. Browsers and workerd ask how many processors there are,
+# and workerd doesn't start without the public certificates.
+for f in /etc/alternatives /etc/ld.so.cache /etc/passwd /etc/group /etc/hosts /etc/nsswitch.conf /etc/localtime /etc/fonts /etc/ssl/certs \
          /opt/chrome-headless-shell /opt/google /sys/devices/system/cpu; do
   if [ -d $f ]; then mkdir -p ".$f"; mount --rbind $f ".$f"; elif [ -f $f ]; then touch ".$f"; mount --bind $f ".$f"; fi
 done
