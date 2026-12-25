@@ -194,6 +194,54 @@ class ProjectRunTest(unittest.TestCase):
         _, out, _ = self.run_code(f"import os; print(os.path.exists({str(self.tmp / 'secret')!r}))")
         self.assertEqual(out, "False\n")
 
+    def test_it_runs_as_an_ordinary_user_who_can_still_make_a_sandbox(self):
+        code, out, _ = self.run_code(
+            "import os, subprocess\n"
+            "print(os.getuid() != 0, subprocess.run(['unshare', '--user', '--map-root-user', 'true']).returncode)")
+        self.assertEqual((code, out), (0, "True 0\n"))
+
+    def test_a_browser_with_its_own_sandbox_saves_a_picture(self):
+        cached = Path.home().glob(".cache/puppeteer/chrome/*/chrome-linux64/chrome")
+        browser = shutil.which("google-chrome") or next(map(str, cached), None)
+        if not browser:
+            self.skipTest("no Chrome on this machine")
+        with mock.patch.object(lib, "MAX_RUN_SECONDS", 90):
+            code, out, pictures = self.run_code(
+                f"import os, subprocess\nsys = subprocess.run([{browser!r}, '--headless', '--disable-gpu', "
+                "'--screenshot=' + os.environ['SCREENSHOTS'] + '/a.png', 'data:text/html,hello'])\n"
+                "raise SystemExit(sys.returncode)", shots="shots")
+        self.assertEqual((code, list(pictures)), (0, ["a.png"]), out[-2000:])
+
+    def test_a_workspace_link_leads_into_the_copy(self):
+        repo = self.tmp / "repo"
+        for folder, text in ((repo, "original"), (Path.cwd(), "branch")):
+            (folder / "packages" / "pkg").mkdir(parents=True)
+            (folder / "packages" / "pkg" / "name").write_text(text, encoding="utf-8")
+        (repo / "node_modules").mkdir()
+        (repo / "node_modules" / "pkg").symlink_to("../packages/pkg")
+        Path("node_modules").symlink_to(repo / "node_modules")  # as the review's copy has it
+        _, out, _ = self.run_code("print(open('node_modules/pkg/name').read())\nopen('node_modules/new', 'w')")
+        self.assertIn("branch", out)
+        self.assertIn("Read-only file system", out)
+
+    def test_only_the_install_folder_of_a_program_is_shown(self):
+        home = self.tmp / "home"
+        node = home / ".local/share/pnpm/nodejs/1/bin/node"  # pnpm's layout
+        loose = home / ".config/tool/python"
+        for file in (node, loose):
+            file.parent.mkdir(parents=True)
+            file.write_text("", encoding="utf-8")
+        shim = home / ".local/share/pnpm/node"
+        shim.symlink_to(node)
+        (self.tmp / "tools").mkdir()
+        with mock.patch.object(Path, "home", return_value=home), \
+             mock.patch.object(tryit.shutil, "which", {"node": str(shim), "python": str(loose)}.get):
+            folders, env = tryit._installed(self.tmp / "tools")
+        shown = [Path(f) for f in folders if Path(f).is_relative_to(home)]
+        self.assertEqual(shown, [loose, node.parent.parent])
+        self.assertEqual((self.tmp / "tools" / "node").resolve(), node)
+        self.assertEqual(env["PATH"].split(":")[:2], ["/factory-bin", str(node.parent)])
+
     def test_time_limit_and_merged_output(self):
         with mock.patch.object(lib, "MAX_RUN_SECONDS", 2):
             code, out, _ = self.run_code("import sys, time\nprint('begun', file=sys.stderr, flush=True)\ntime.sleep(30)", merge=True)

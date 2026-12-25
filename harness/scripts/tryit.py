@@ -94,8 +94,8 @@ for d in /bin /sbin /lib /lib32 /lib64; do
   if [ -L $d ]; then ln -s "$(readlink $d)" ".$d"; elif [ -d $d ]; then mkdir ".$d"; mount --rbind $d ".$d"; fi
 done
 mount --rbind /usr usr
-for f in /etc/alternatives /etc/ld.so.cache /etc/passwd /etc/group /etc/hosts /etc/fonts; do
-  if [ -d $f ]; then mkdir ".$f"; mount --rbind $f ".$f"; elif [ -f $f ]; then touch ".$f"; mount --bind $f ".$f"; fi
+for f in /etc/alternatives /etc/ld.so.cache /etc/passwd /etc/group /etc/hosts /etc/fonts /opt/google; do
+  if [ -d $f ]; then mkdir -p ".$f"; mount --rbind $f ".$f"; elif [ -f $f ]; then touch ".$f"; mount --bind $f ".$f"; fi
 done
 mount --rbind "$tools" factory-bin
 for m in $(awk -v r="$root/" 'index($5, r) == 1 {print $5}' /proc/self/mountinfo); do mount -o remount,bind,ro "$m"; done
@@ -106,11 +106,16 @@ ln -s /proc/self/fd dev/fd
 for n in 0:stdin 1:stdout 2:stderr; do ln -s fd/${n%:*} dev/${n#*:}; done
 mkdir dev/shm
 mount -t tmpfs -o size=512m,mode=1777 tmpfs dev/shm  # browsers need it
-mount -t proc -o ro proc proc
+mount -t proc -o "$([ "$7" ] && echo rw || echo ro)" proc proc  # rw to map a user, see below
 mount --rbind "$copy" work
 if [ -d "$(dirname "$root")/calls" ]; then mount --rbind "$(dirname "$root")/calls" factory-calls; fi
-printf '%s\n' "$modules" | while IFS= read -r m; do  # one folder a line, all read only
-  if [ -n "$m" ]; then mkdir -p ".$m"; mount --rbind "$m" ".$m"; mount -o remount,bind,ro ".$m"; fi
+# One folder or file a line, all read only, at its own path unless a tab and another one follow.
+printf '%s\n' "$modules" | while IFS="$(printf '\t')" read -r m at; do
+  if [ -z "$m" ]; then continue; fi
+  to=${at:-.$m}
+  if [ -d "$m" ]; then mkdir -p "$to"; elif [ ! -e "$to" ]; then mkdir -p "$(dirname "$to")"; touch "$to"; fi
+  mount --rbind "$m" "$to"
+  mount -o remount,bind,ro "$to"
 done
 pivot_root . old
 cd /work
@@ -118,10 +123,15 @@ umount -l /old
 rmdir /old
 mount -o remount,bind,ro /
 ip link set lo up 2>/dev/null || true
+if [ "$7" ]; then  # a browser's own sandbox refuses root, so the command gets another user; making it needs setfcap
+  as="setpriv --no-new-privs --inh-caps=-all --bounding-set=-all,+setfcap"
+  user="unshare --user --map-user=$7 --map-group=$7"
+  $as $user true
+fi
 echo '""" + STARTED + r"""'
 code=0
 if [ "$7" ]; then  # output as it comes, so none is lost when the run is stopped
-  setpriv --no-new-privs --inh-caps=-all --bounding-set=-all timeout -s KILL "$limit" bash -c "$6" || code=$?
+  $as timeout -s KILL "$limit" $user bash -c "$6" || code=$?
   exit $code
 fi
 setpriv --no-new-privs --inh-caps=-all --bounding-set=-all timeout -s KILL "$limit" bash -c "$6" >/tmp/.out 2>&1 || code=$?
@@ -152,38 +162,56 @@ def _wall(root: Path, work: Path, tools: Path, readonly: list[str], seconds: int
     """The arguments that run a shell command walled off. net leaves the network on, direct the output as it is."""
     return ["unshare", "--user", "--map-root-user", "--mount", *([] if net else ["--net"]), "--ipc", "--pid", "--fork",
             "--kill-child", sys.executable, "-I", "-c", GUARD, "sh", "-c", SANDBOX, "sh", str(root), str(work), str(tools),
-            "\n".join(readonly), str(seconds), command, *(["direct"] if direct else [])]
+            "\n".join(readonly), str(seconds), command, *([str(os.getuid() or 1000)] if direct else [])]
 
 
 def _duplicate(work: Path) -> str:
-    """Copy the current folder to work. Returns the folder of its installed packages, or ""."""
+    """Copy the current folder to work. Returns the mount line for its installed packages, or ""."""
     shutil.copytree(".", work, symlinks=True,
                     ignore=shutil.ignore_patterns(".git", "node_modules", ".harness", "config.env"))
     modules = Path("node_modules")
     # A link the branch committed itself could point anywhere, so only one git doesn't know is followed.
     if not modules.is_dir() or modules.is_symlink() and lib.run(["git", "ls-files", "--error-unmatch", "node_modules"]).returncode == 0:
         return ""
-    (work / "node_modules").symlink_to(modules.resolve())
-    return str(modules.resolve())
+    (work / "node_modules").mkdir()  # mounted inside the copy, so a workspace link (../packages/x) stays in it
+    return f"{modules.resolve()}\twork/node_modules"
 
 
-def _installed() -> tuple[list[str], dict[str, str]]:
-    """What a test run needs from outside /usr (Python packages, browsers, node), and its environment."""
-    home, bins = Path.home().resolve(), []
+def _installed(tools: Path) -> tuple[list[str], dict[str, str]]:
+    """What a test run needs from outside /usr (Python packages, browsers, node), and its environment.
+    Links to programs found elsewhere are put in tools, which is on the PATH."""
+    home, bins = Path.home().resolve(), ["/factory-bin"]
+
+    def private(folder) -> bool:  # holds keys or app data, or is inside a folder of keys
+        folder = Path(folder).resolve()
+        return (any((home / p).is_relative_to(folder) for p in (".local/share", ".config", ".claude", ".ssh"))
+                or any(folder.is_relative_to(home / p) for p in (".config/gh", ".claude", ".ssh")))
+
     env = {"HOME": "/tmp", "LANG": "C.UTF-8", "PYTHONUSERBASE": site.getuserbase()}
     folders = [site.getusersitepackages()]
     for name, cache in (("PLAYWRIGHT_BROWSERS_PATH", "ms-playwright"), ("PUPPETEER_CACHE_DIR", "puppeteer")):
         env[name] = os.environ.get(name) or str(home / ".cache" / cache)
         folders.append(env[name])
-    for found in filter(None, map(shutil.which, ("node", "npm", "python"))):
-        for file in (Path(found), Path(found).resolve()):
-            prefix = file.parent.parent
-            # Never the home folder or ~/.local as a whole: keys are saved there.
-            if not prefix.is_relative_to("/usr") and not home.is_relative_to(prefix) and prefix != home / ".local":
-                folders.append(str(prefix))
-                bins.append(str(file.parent))
-    env["PATH"] = ":".join(dict.fromkeys([*bins, "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"]))
-    return sorted(folder for folder in set(folders) if Path(folder).is_dir()), env  # outer folders first
+    for name in ("node", "npm", "python"):
+        if not (found := shutil.which(name)):
+            continue
+        real, venv = Path(found).resolve(), Path(found).parent.parent
+        if (venv / "pyvenv.cfg").is_file():
+            folders.append(venv)
+            bins.append(Path(found).parent)
+        if real.is_relative_to("/usr"):
+            continue
+        install = real.parent.parent
+        if real.parent.name == "bin" and not private(install):
+            bins.append(real.parent)  # npx and the like
+        else:
+            install = real  # not an install folder, or one with more in it: the program alone
+        folders.append(install)
+        if not (venv / "pyvenv.cfg").is_file():
+            (tools / name).symlink_to(real)
+    env["PATH"] = ":".join(dict.fromkeys([*map(str, bins), "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"]))
+    # Sorted: outer folders first.
+    return sorted({str(f) for f in folders if Path(f).exists() and not private(f)}), env
 
 
 def _pictures(folder: Path) -> dict[str, bytes]:  # the project's code made these: a link must not be followed
@@ -218,7 +246,7 @@ def project_run(cmd: list[str], shots: str = "", merge: bool = False) -> tuple[s
                 modules = _duplicate(work)
                 root.mkdir()
                 tools.mkdir()
-                folders, env = _installed()
+                folders, env = _installed(tools)
                 if shots:
                     if (work / shots).is_symlink():
                         (work / shots).unlink()

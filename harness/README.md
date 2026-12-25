@@ -53,9 +53,10 @@ before the fix and combined with the newest main), it does so closed off:
 - with installed packages (`node_modules`, your Python packages, node) and Playwright's or Puppeteer's
   browsers, read only. PNGs saved in `$SCREENSHOTS` are kept.
 
-So a test that needs the internet or git history fails, and what one run builds is gone in the next. A
-browser must be started without its own sandbox (Playwright does that unless told otherwise). The gate's
-`npm run lint` is not closed off yet.
+So a test that needs the internet or git history fails, and what one run builds is gone in the next. The
+command runs as an ordinary user, so a browser can use its own sandbox. From outside `/usr` it sees only the
+install folder of node or Python (never `~/.local/share`, `~/.config`, `~/.claude` or `~/.ssh` as a whole) and
+`/opt/google`. The gate's `npm run lint` is not closed off yet.
 
 This needs Linux with `unshare`, `setpriv` and seccomp on x86-64 or ARM64. Where it can't be set up,
 nothing is run and the work stops for you. `OPEN_TESTS=true` in `config.env` runs it there anyway, without
