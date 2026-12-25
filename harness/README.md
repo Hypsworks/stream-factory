@@ -76,23 +76,18 @@ python3 app.py --help
 
 Each line is a command (10 at most, 2 minutes each), run on a throwaway duplicate of the branch with no
 keys, GitHub sign-in or network; `gh` and `git push` only write down what
-would be sent. The Verifier judges the results.
-
-A command there can call `claude -p`. The factory makes the call from outside, 3 at most per run, 90 seconds
-each (part of the command's 2 minutes). Each counts for the daily limit, which refuses it when reached, and
-is logged with its cost. Claude gets the tools the call asks for (without `--tools`, it can read, as the real
-one can), but never more than `Read`, `Glob`, `Grep`, `Edit` and `Write`, as far as the Builder has them.
-A call asking for a shell, the web or another option than the usual ones is refused. Claude keeps the network
-and the factory's login, but sees only the system and the run's copy; where that can't be set up, the call is
-refused. The Verifier and the report show each question and answer, with keys taken out.
-
- If that part changes after approval, you are asked first.
-This needs Linux with `unshare` and `setpriv`, else nothing is run. Known limit: the network block does
-not cover the channel from WSL or a virtual machine to its host, so nothing is run there either.
+would be sent. The Verifier judges the results. If that part changes after approval, you are asked first.
+This needs Linux with `unshare`, `setpriv` and seccomp on x86-64 or ARM64, else nothing is run. Seccomp
+closes the channel from WSL or a virtual machine to its host (vsock); 32-bit programs are stopped.
 
 If main has moved since a branch started, the approved work is also combined with the newest main in the
 review's temporary copy and checked there; a conflict or a new failure goes back to the Builder, while a
 main that fails by itself or can't be fetched stops for a person.
+
+A command under `## Try it` can call `claude -p` (3 per run, 90 seconds each, within the command's 2 minutes), also
+behind that filter. The factory makes the call outside, counts it for the daily limit and logs its cost. It gets the
+Builder's `Read`, `Glob`, `Grep`, `Edit` and `Write` at most (asking for more is refused) and sees only the
+system and the run's copy. The login stays outside: the factory adds it to requests, unless it expires within 5 minutes.
 
 Agents run without your personal Claude settings: no plugins, no claude.ai
 connectors and no MCP servers. The target repo's own `CLAUDE.md` still applies.

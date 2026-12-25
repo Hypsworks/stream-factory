@@ -252,7 +252,7 @@ def page() -> str:
         (f'${total["cost"]:.2f}', "value"), (f'${total["cost"] / len(done):.2f}' if done else "-", "value per job")])}
 <h3>Per day (UTC)</h3>{usage_table("Day", days, bars=True)}
 <h3>Per repo</h3>{usage_table("Repo", by(lambda c: c["repo"]))}
-<h3>Per kind of work</h3>{usage_table("Work", by(lambda c: {"build": "Build", "verify": "Review", "try_it": "Try it"}.get(c.get("stage"), str(c.get("stage")))))}
+<h3>Per kind of work</h3>{usage_table("Work", by(lambda c: {"build": "Build", "verify": "Review"}.get(c.get("stage"), str(c.get("stage")))))}
 <h2>Small checks by Jev</h2>
 {tiles([(str(sum(risks.values())), "issues sorted"), *((str(risks[r]), f"{r} risk") for r in ("low", "medium", "high")),
         (str(len(reviews)), "reviews helped with"), (str(sum(bool(e.get("doubts")) for e in reviews)), "of those with a doubt")])}
