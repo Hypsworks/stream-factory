@@ -31,6 +31,8 @@ PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
 SCREENSHOT_DIR = ".harness-screenshots"
 TESTS, CHECK, PROVE = "the tests", "`npm run check`", "`npm run prove`"
 NO_FETCH = "main could not be fetched from GitHub"
+# How gate.py's reasons start when another try can fix the work. Any other reason goes to a person.
+GATE_RETRY = ("no test file changed", "diff too large (", "binary files too large (", "lint failed: ")
 
 
 def _shallow_glob(pattern: str, max_depth: int = 4):
@@ -505,6 +507,8 @@ def review(alone: bool) -> int:
         return 1
 
     if not gate_passed:
+        if gate_reason.startswith(GATE_RETRY):
+            return reject(issue, config, f"REASON: gate check failed: {gate_reason}")
         lib.ask_person(issue, "A safety check does not allow this change:", gate_reason)
         lib.log_event("verify_reject_gate", issue, {"reason": gate_reason})
         print(f"REJECTED (gate): {gate_reason}")

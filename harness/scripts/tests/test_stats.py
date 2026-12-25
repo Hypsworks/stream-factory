@@ -66,6 +66,11 @@ class StatsTest(unittest.TestCase):
             event("claude_call", stage="numbers", cost_usd=9.0)])
         self.assertEqual(job, {"right": False, "reviewer": 1, "person": 1, "safety": 1, "cost": 1.5, "minutes": 40, "waited": 3.0})
 
+    def test_a_gate_send_back_counts_as_a_safety_check_not_the_reviewer(self):
+        reason = "REASON: gate check failed: no test file changed"
+        job = stats.measure([event("verify_reject_retry", reason=reason), event("verify_reject_final", reason=reason)])
+        self.assertEqual((job["reviewer"], job["safety"]), (0, 2))
+
     def test_old_lines_without_fingerprint_or_cost(self):
         old = [json.dumps(event("build_complete")), json.dumps(event("verify_approve")), "half a li", ""]
         lib.LOG_FILE.write_text("\n".join(old), encoding="utf-8")

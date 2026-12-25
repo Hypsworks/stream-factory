@@ -13,6 +13,7 @@ content while the pre-fix run executes.
 """
 from __future__ import annotations
 
+import contextlib
 import http.client
 import os
 import shutil
@@ -482,6 +483,8 @@ class _MainPipelineTestBase(unittest.TestCase):
     auto_merge = "true"
     test_returncode = 0
     claude_returncode = 0
+    gate_result = (True, "")  # None runs the real gate
+    config: dict = {}
 
     def _fake_run(self, cmd, **kwargs):
         if cmd[0] == "git":
@@ -513,11 +516,14 @@ class _MainPipelineTestBase(unittest.TestCase):
         return SimpleNamespace(returncode=self.test_returncode, stdout="test output", stderr="")
 
     def _run_main(self):
+        config = {"MAX_RETRIES": "3", "AUTO_MERGE": self.auto_merge, **self.config}
+        gated = (contextlib.nullcontext() if self.gate_result is None
+                 else mock.patch.object(gate, "check_gate", return_value=self.gate_result))
         with mock.patch.object(lib, "run", side_effect=self._fake_run), \
-             mock.patch.object(lib, "load_config", return_value={"MAX_RETRIES": "3", "AUTO_MERGE": self.auto_merge}), \
+             mock.patch.object(lib, "load_config", return_value=config), \
              mock.patch.object(lib, "log_event") as self.log, \
              mock.patch.object(lib, "bump_counter"), \
-             mock.patch.object(gate, "check_gate", return_value=(True, "")), \
+             gated, \
              mock.patch.object(verify, "detect_test_cmd", side_effect=lambda: self.detected()), \
              mock.patch.object(sys, "argv", ["verify.py", self.issue, self.branch]):
             return verify.main()
@@ -1094,6 +1100,89 @@ class MainRejectMaxRetriesTest(_MainPipelineTestBase):
             self._gh_call("gh", "issue", "edit", self.issue, "--add-label", "state:ready")
         )
         self.assertIsNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", "retry:3"))
+
+
+class GateFailureTest(_MainPipelineTestBase):
+    """What another try can fix goes back to the Builder, the rest to a person (#47).
+    The real gate runs, so a reworded reason in gate.py is noticed here."""
+
+    verdict_text = "VERDICT: APPROVE\n"
+    existing_pr_num = "5"
+    retry_label = ""
+    gate_result = None
+    limits = {"FORBIDDEN_PATH_REGEX": "^secret", "MAX_DIFF_LINES": "400"}
+    config = limits
+
+    def _fake_run(self, cmd, **kwargs):
+        if cmd == ["npm", "run", "lint"]:
+            return SimpleNamespace(returncode=1, stdout="unused variable", stderr="")
+        return super()._fake_run(cmd, **kwargs)
+
+    def commit(self, name, data="x\n"):
+        _git(self.repo_dir, "checkout", "-q", self.branch)
+        (self.repo_dir / name).write_bytes(data.encode() if isinstance(data, str) else data)
+        _git(self.repo_dir, "add", ".")
+        _git(self.repo_dir, "commit", "-q", "-m", name)
+        _git(self.repo_dir, "checkout", "-q", "main")
+
+    def assert_refused(self, reason, label):
+        self.gh_calls = []
+        self.assertEqual(self._run_main(), 1)
+        comments = [c[-1] for c in self.gh_calls if c[:3] == ["gh", "issue", "comment"]]
+        self.assertIn(reason, "\n".join(comments))
+        self.assertIsNotNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", f"state:{label}"))
+        other = "ready" if label == "needs-human" else "needs-human"
+        self.assertIsNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", f"state:{other}"))
+        self.assertEqual(self.claude_calls, 0)
+        self.assertIsNone(self._gh_call("gh", "pr"))
+
+    def assert_sent_back(self, reason):
+        self.retry_label = ""
+        self.assert_refused(reason, "ready")
+        self.assertIsNotNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", "retry:1"))
+        said = self._gh_call("gh", "issue", "comment")[-1]
+        self.assertTrue(said.startswith(f"REASON: gate check failed: {reason}"), said)  # build.py reads these
+        self.retry_label = "retry:2"
+        self.assert_refused(reason, "needs-human")
+        self.assertIsNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", "retry:3"))
+
+    def assert_for_a_person(self, reason):
+        self.assert_refused(reason, "needs-human")
+        self.assertIsNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", "retry:1"))
+
+    def test_no_test_file(self):
+        self.assert_sent_back("no test file changed")
+
+    def test_too_many_lines(self):
+        self.config = {**self.limits, "MAX_DIFF_LINES": "1"}
+        self.assert_sent_back("diff too large (")
+
+    def test_binary_files_too_large(self):
+        self.config = {**self.limits, "MAX_DIFF_LINES": "4"}
+        self.commit("picture.bin", b"\0" * 10240)
+        self.assert_sent_back("binary files too large (")
+
+    def test_lint(self):
+        self.commit("package.json", '{"scripts": {"lint": "x"}}\n')
+        self.commit("test_a.py")
+        self.assert_sent_back("lint failed: unused variable")
+
+    def test_forbidden_path(self):
+        self.commit("secret.txt")
+        self.assert_for_a_person("touches forbidden path(s): secret.txt")
+
+    def test_going_around_in_circles(self):
+        for text in ("a\n", "b\n", "c\n"):
+            self.commit("test_a.py", text)
+        self.assert_for_a_person("oscillation detected")
+
+    def test_unknown_reason(self):
+        self.gate_result = (False, "a check added later")
+        self.assert_for_a_person("a check added later")
+
+    def test_no_test_runner(self):
+        self.gate_result, self.detected = (True, ""), lambda: []
+        self.assert_for_a_person("no test runner detected")
 
 
 class NewestMainTest(_MainPipelineTestBase):
