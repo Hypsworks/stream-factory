@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import http.client
 import json
 import os
@@ -20,6 +21,12 @@ import lib
 from build import render
 from lib import npm_scripts
 
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+
+COPY_PREFIX = "factory-review-"  # names a review's temporary copy, so no one else's is ever removed
 PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
 SCREENSHOT_DIR = ".harness-screenshots"
 TESTS, CHECK, PROVE = "the tests", "`npm run check`", "`npm run prove`"
@@ -368,7 +375,49 @@ def pre_fix_test_output(base: str, branch: str, test_files: list[str]) -> str:
     return "\n".join(chunks)
 
 
+@contextlib.contextmanager
+def review_lock(branch: str):
+    """Held while a review of this branch runs. Yields True when no other one does.
+    The system releases it when the process ends, however it ends."""
+    if not fcntl:
+        yield False  # shortcut: no guard on Windows, so a copy that still exists is left alone there
+        return
+    folder = lib.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]).stdout.strip()
+    with open(Path(folder) / f"{COPY_PREFIX}{branch.replace('/', '-')}.lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+
+
+def remove_copy(path: str) -> None:
+    """Remove a review's temporary copy, and make git forget it, so its branch is free again."""
+    # Forced twice: a copy cut off while git was making it is still locked.
+    if lib.run(["git", "worktree", "remove", "--force", "--force", path]).returncode != 0:
+        shutil.rmtree(path, ignore_errors=True)
+        lib.run(["git", "worktree", "unlock", path])  # prune skips locked ones
+        lib.run(["git", "worktree", "prune"])
+
+
+def remove_leftovers(branch: str) -> None:
+    """Remove what earlier, cut-off reviews of this branch left behind. Only safe
+    while holding review_lock."""
+    for entry in lib.run(["git", "worktree", "list", "--porcelain"]).stdout.split("\n\n"):
+        lines = entry.splitlines()
+        if f"branch refs/heads/{branch}" in lines:
+            path = lines[0].removeprefix("worktree ")
+            if Path(path).name.startswith(COPY_PREFIX):
+                remove_copy(path)
+
+
 def main() -> int:
+    with review_lock(sys.argv[2]) as alone:
+        return review(alone)
+
+
+def review(alone: bool) -> int:
     issue, branch = sys.argv[1], sys.argv[2]
     config = lib.load_config(Path(__file__).parent.parent / "config.env")
 
@@ -380,7 +429,10 @@ def main() -> int:
     # The merge below is refused unless GitHub has exactly the commit tested here.
     tested_sha = lib.run(["git", "rev-parse", branch]).stdout.strip()
 
-    workdir = tempfile.mkdtemp()
+    lib.run(["git", "worktree", "prune"])  # forgets copies whose folder is gone, say after a restart
+    if alone:
+        remove_leftovers(branch)
+    workdir = tempfile.mkdtemp(prefix=COPY_PREFIX)
     worktree_add = lib.run(["git", "worktree", "add", workdir, branch])
     if worktree_add.returncode != 0:
         shutil.rmtree(workdir, ignore_errors=True)
@@ -445,9 +497,7 @@ def main() -> int:
                         together = ("stop", "the combined version could not be tested", str(error))
     finally:
         os.chdir(old_cwd)
-        removed = lib.run(["git", "worktree", "remove", workdir, "--force"])
-        if removed.returncode != 0:
-            shutil.rmtree(workdir, ignore_errors=True)
+        remove_copy(workdir)
 
     if lib.is_halted():
         # Still labelled in-review, so run.py verifies it again once halt.lock is removed.
