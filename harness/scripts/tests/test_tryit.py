@@ -22,7 +22,6 @@ def issue(*lines: str) -> str:
     return "Title\n\n## Try it\n```\n" + "\n".join(lines) + "\n```\n## Later\n```\nfalse\n```\n"
 
 
-@mock.patch.object(tryit, "HOST_CHANNEL", False)  # to test the protection, with these harmless commands
 class TryItTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -77,8 +76,32 @@ class TryItTest(unittest.TestCase):
         out = self.tried("python3 -c 'import socket; socket.create_connection((\"1.1.1.1\", 443), 5)'")
         self.assertIn("Network is unreachable", out)
 
-    def test_without_protection_or_with_a_channel_to_the_host_nothing_runs(self):
-        for name, value in (("SANDBOX", "exit 1"), ("HOST_CHANNEL", True)):
+    def test_no_channel_to_the_host(self):
+        Path("vsock.py").write_text(
+            "import ctypes, socket\n"
+            "for make in (socket.socket, socket.socketpair):\n"
+            "    try:\n        make(40)\n        print('opened')\n"
+            "    except PermissionError:\n        print('refused')\n"
+            "libc = ctypes.CDLL(None, use_errno=True)\n"
+            "print('io_uring', libc.syscall(425, 1, ctypes.create_string_buffer(120)), ctypes.get_errno())\n",
+            encoding="utf-8")
+        out = self.tried("python3 vsock.py", "sh -c 'sh -c \"python3 vsock.py\"'")
+        self.assertEqual(out.count("[passed]\nrefused\nrefused\nio_uring -1 38"), 2)
+
+    def test_ordinary_commands_still_work(self):
+        Path("test_it.py").write_text("import socket, unittest\n\nclass T(unittest.TestCase):\n"
+                                      "    def test(self):\n        for end in socket.socketpair():\n"
+                                      "            end.close()\n        socket.socket().close()\n", encoding="utf-8")
+        out = self.tried("python3 -m unittest test_it", "yes | head -n 1")
+        self.assertIn("OK", out)
+        self.assertIn("$ yes | head -n 1\n[passed]\ny\n", out + "\n")
+        self.assertNotIn("Broken pipe", out)
+        if shutil.which("node", path="/usr/local/bin:/usr/bin:/bin"):
+            self.assertIn("[passed]\nfrom-node", self.tried(
+                "node -e 'require(\"child_process\").execSync(\"echo from-node\", {stdio: \"inherit\"})'"))
+
+    def test_without_every_protection_nothing_runs(self):
+        for name, value in (("SANDBOX", "exit 1"), ("GUARD", "raise SystemExit('no seccomp here')")):
             with self.subTest(name), mock.patch.object(tryit, name, value):
                 material, report = tryit.run("140", issue("echo ran-anyway"), CONFIG)
                 self.assertIn("Not run:", report)
