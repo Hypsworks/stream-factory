@@ -63,7 +63,6 @@ class TryItTest(unittest.TestCase):
                       "gh api repos/o/r/comments -f body=hi\ngh api -X PUT x --input -\ndata", out)
         self.assertEqual(out.count("[passed]"), 2)  # >/dev/null works too
         self.assertEqual(out.count("reading from GitHub is not possible"), 2)
-        self.assertIn("calls to Claude from inside this run are not built", out)
 
     def test_nothing_outside_the_copy_can_be_read_or_changed(self):
         secret = Path(__file__).resolve()  # stands for config.env: any file of the factory
@@ -116,6 +115,88 @@ class TryItTest(unittest.TestCase):
             run.next_issue("ready")
         self.assertFalse(tryit.changed("141", issue("echo 141")))
         self.assertTrue(tryit.changed("141", issue("echo edited")))
+
+
+# Stands for claude: says what it was given, and tries to read and change what is around it.
+FAKE_CLAUDE = """#!/bin/sh
+[ "$1" = --version ] && exit 0
+seen=$(cat file.txt; cat {outside} 2>&1; echo by-claude >made.txt)
+printf '{{"result": "%s", "total_cost_usd": 0.5}}' "$(echo "$* SEEN $seen" | tr '\\n"\\\\' '   ')"
+"""
+
+
+@mock.patch.object(tryit, "HOST_CHANNEL", False)
+class CallTest(unittest.TestCase):
+    def setUp(self):
+        TryItTest.setUp(self)
+        fake = self.tmp / "fake" / "claude"
+        fake.parent.mkdir()
+        fake.write_text(FAKE_CLAUDE.format(outside=Path(__file__).resolve()), encoding="utf-8")
+        fake.chmod(0o755)
+        self.count = 0
+        mock.patch.dict(os.environ, {"PATH": f"{fake.parent}{os.pathsep}{os.environ['PATH']}"}).start()
+        mock.patch.multiple(lib, bump_counter=self.bump, get_counter=lambda key: self.count,
+                            is_paused=lambda: False, reset_daily_counters_if_new_day=mock.Mock()).start()
+
+    def bump(self, key):
+        self.count += 1
+
+    def tried(self, *lines: str, limit: int = 100, **config: str) -> str:
+        material, _ = tryit.run("152", issue(*lines), {**CONFIG, "MAX_DAILY_CLAUDE_CALLS": str(limit), **config})
+        if "Not run:" in material or "can't keep Claude inside" in material:
+            self.skipTest(material)
+        return material
+
+    def test_a_working_call_stays_in_the_copy_and_is_counted_and_logged(self):
+        out = self.tried("claude -p 'say hi' --allowedTools Read,Edit", "cat made.txt")
+        self.assertIn("tools: Read, Glob, Grep, Edit [answered]\nAsked: say hi", out)
+        self.assertIn("SEEN branch", out)
+        self.assertIn("No such file", out)  # the file outside the copy
+        self.assertNotIn("TryItTest", out)
+        self.assertIn("[passed]\nby-claude", out)  # the run's copy, not the real one
+        self.assertFalse(Path("made.txt").exists())
+        self.assertEqual(self.count, 1)
+        costs = [c.args[2]["cost_usd"] for c in lib.log_event.call_args_list if c.args[0] == "claude_call"]
+        self.assertEqual(costs, [0.5])
+
+    def test_a_call_without_tools_and_one_where_reading_was_left_on(self):
+        out = self.tried("claude -p none --tools ''", "claude -p left-on --allowedTools ''")
+        self.assertIn("tools: none [answered]", out)
+        self.assertIn("-p none --tools  --disallowedTools", out)
+        self.assertIn("tools: Read, Glob, Grep [answered]\nAsked: left-on", out)
+
+    def test_more_tools_than_allowed(self):
+        out = self.tried("claude -p a --allowedTools 'Bash(cat:*)'", "claude -p b --tools Write",
+                         "claude -p c --dangerously-skip-permissions", BUILDER_TOOLS="Read,Bash(cat:*)")
+        self.assertIn("it asks for Bash(cat:*)", out)
+        self.assertIn("it asks for Write", out)
+        self.assertIn("unrecognized arguments", out)
+        self.assertNotIn("[answered]", out)
+        self.assertEqual(self.count, 0)
+
+    def test_the_daily_limit(self):
+        out = self.tried("claude -p one", "claude -p two", limit=1)
+        self.assertIn("[failed with exit code 1]\nfactory: call to Claude refused: the daily limit", out)
+        self.assertEqual(self.count, 1)
+
+    def test_a_fourth_call_is_refused_and_keys_are_taken_out(self):
+        out = self.tried("for n in 1 2 3 4; do echo own-secret-value | claude -p $n; done")
+        self.assertEqual(self.count, 3)
+        self.assertIn("only 3 calls", out)
+        self.assertNotIn("own-secret", out.split("\n", 2)[2].replace("echo own-secret-value", ""))
+
+    def test_refused_where_claude_cannot_be_walled_in(self):
+        self.tried("true")
+        with mock.patch.object(tryit, "WALL", "exit 1"):
+            material, report = tryit.run("152", issue("claude -p hi"), {**CONFIG, "MAX_DAILY_CLAUDE_CALLS": "9"})
+        self.assertIn("this machine can't keep Claude inside the copy", report)
+        self.assertEqual(self.count, 0)
+
+    def test_a_link_left_for_the_factory_is_not_followed(self):
+        outside = Path(__file__).resolve()
+        out = self.tried(f"ln -s {outside} /factory-calls/x.args; touch /factory-calls/x.stdin /factory-calls/x.ready; sleep 1")
+        self.assertNotIn("Call 1", out)
+        self.assertEqual(self.count, 0)
 
 
 class ReviewTest(test_verify._MainPipelineTestBase):

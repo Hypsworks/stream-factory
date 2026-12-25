@@ -1,17 +1,27 @@
 """Runs the commands under an issue's `## Try it` heading in Linux namespaces, walled off."""
+import argparse
 import hashlib
+import json
 import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
+import build
 import lib
 
 SECONDS = 120  # for one command
+MAX_CALLS = 3  # to Claude, in one run
+CALL_SECONDS = 90  # for one of them; less than a command's time, which it is part of
+# Claude Code keeps these inside its folder. A shell or the web it can't, so those are never given.
+READ_TOOLS = ("Read", "Glob", "Grep")
+FILE_TOOLS = (*READ_TOOLS, "Edit", "Write")
 MAX_COMMANDS = 10
 STARTED = "factory: protected"  # printed only once every protection is in place
 SENT = "factory: would have been sent"
@@ -37,21 +47,34 @@ for a; do
   case $a in -C|-c) skip=1 ;; -*) ;; push) echo "git $*" >>/tmp/.sent; exit 0 ;; *) break ;; esac
 done
 exec /usr/bin/git "$@"
+""",
+    # Hands the call to the factory outside, through files, and waits for its answer.
+    "claude": r"""#!/bin/sh
+id=$(mktemp /factory-calls/XXXXXX) || exit 1
+printf '%s\0' "$@" >"$id.args"
+cat >"$id.stdin"
+: >"$id.ready"
+until [ -s "$id.done" ]; do sleep 0.2; done
+code=$(cat "$id.done")
+if [ "$code" = 0 ]; then cat "$id.out"; else cat "$id.out" >&2; fi
+exit "$code"
 """}
-# Any step that fails ends the script (set -e), so a command never runs half protected.
-SANDBOX = r"""set -e
-root=$1 copy=$2 tools=$3 modules=$4 limit=$5
-mount -t tmpfs tmpfs "$root"
+# The new, empty root that both walls start from.
+ROOT = r"""mount -t tmpfs tmpfs "$root"
 cd "$root"
-mkdir usr proc dev tmp etc work factory-bin old
+mkdir usr proc dev tmp etc work factory-bin factory-calls old
 for d in /bin /sbin /lib /lib32 /lib64; do
   if [ -L $d ]; then ln -s "$(readlink $d)" ".$d"; elif [ -d $d ]; then mkdir ".$d"; mount --rbind $d ".$d"; fi
 done
 mount --rbind /usr usr
-for f in /etc/alternatives /etc/ld.so.cache /etc/passwd /etc/group; do
-  if [ -d $f ]; then mkdir ".$f"; mount --rbind $f ".$f"; elif [ -f $f ]; then touch ".$f"; mount --bind $f ".$f"; fi
+for f in /etc/alternatives /etc/ld.so.cache /etc/passwd /etc/group $etc; do
+  if [ -d $f ]; then mkdir -p ".$f"; mount --rbind $f ".$f"; elif [ -f $f ]; then touch ".$f"; mount --bind $f ".$f"; fi
 done
-mount --rbind "$tools" factory-bin
+"""
+# Any step that fails ends the script (set -e), so a command never runs half protected.
+SANDBOX = r"""set -e
+root=$1 copy=$2 tools=$3 modules=$4 limit=$5 etc=
+""" + ROOT + r"""mount --rbind "$tools" factory-bin
 for m in $(awk -v r="$root/" 'index($5, r) == 1 {print $5}' /proc/self/mountinfo); do mount -o remount,bind,ro "$m"; done
 mount -t tmpfs -o size=512m,mode=1777 tmpfs tmp
 mount -t tmpfs -o mode=755 tmpfs dev
@@ -59,6 +82,7 @@ for n in null zero random urandom; do touch dev/$n; mount --bind /dev/$n dev/$n;
 ln -s /proc/self/fd dev/fd
 mount -t proc -o ro proc proc
 mount --rbind "$copy" work
+mount --rbind "$7" factory-calls
 if [ -n "$modules" ]; then mkdir -p ".$modules"; mount --rbind "$modules" ".$modules"; mount -o remount,bind,ro ".$modules"; fi
 pivot_root . old
 cd /work
@@ -73,6 +97,32 @@ tail -c 100000 /tmp/.out
 printf '\n%s\n' '""" + SENT + r"""'
 tail -c 20000 /tmp/.sent 2>/dev/null || true
 exit $code
+"""
+# Around Claude itself: it keeps the network, but sees only the system, its own program, its login and the copy.
+WALL = r"""set -e
+root=$1 copy=$2 program=$3 login=$4 limit=$5 claude=$6
+shift 7
+etc="/etc/hosts /etc/resolv.conf /etc/nsswitch.conf /etc/ssl /etc/ca-certificates /etc/pki"
+""" + ROOT + r"""for m in $(awk -v r="$root/" 'index($5, r) == 1 {print $5}' /proc/self/mountinfo); do mount -o remount,bind,ro "$m"; done
+mount -t tmpfs -o size=512m,mode=1777 tmpfs tmp
+mount -t tmpfs -o mode=755 tmpfs dev
+for n in null zero random urandom; do touch dev/$n; mount --bind /dev/$n dev/$n; done
+ln -s /proc/self/fd dev/fd
+mount -t proc proc proc
+mount --rbind "$copy" work
+case $program in
+  /usr/*) ;;
+  *) if [ -d "$program" ]; then mkdir -p ".$program"; else mkdir -p ".$(dirname "$program")"; touch ".$program"; fi
+     mount --rbind "$program" ".$program"; mount -o remount,bind,ro ".$program" ;;
+esac
+mkdir -p tmp/home/.claude
+if [ -f "$login" ]; then touch tmp/home/.claude/.credentials.json; mount --bind "$login" tmp/home/.claude/.credentials.json; fi
+pivot_root . old
+cd /work
+umount -l /old
+rmdir /old
+mount -o remount,bind,ro /
+exec setpriv --no-new-privs --inh-caps=-all --bounding-set=-all timeout -s KILL "$limit" "$claude" "$@"
 """
 SECRET_RE = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"
@@ -125,7 +175,151 @@ def changed(issue, text: str) -> bool:
     return bool(section(text)) if mark is None else mark != _mark(text)
 
 
-def _execute(todo: list[str], scratch: Path) -> tuple[list[tuple[str, str, str]], str, str]:
+class _Options(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError(message)
+
+
+def _options(argv: list[str]) -> argparse.Namespace:
+    """The options a call may use; any other is refused."""
+    parser = _Options(add_help=False, allow_abbrev=False)
+    parser.add_argument("-p", "--print", action="store_true")
+    parser.add_argument("--strict-mcp-config", action="store_true")
+    for name in ("--output-format", "--model", "--setting-sources", "--system-prompt", "--append-system-prompt"):
+        parser.add_argument(name)
+    for names in (["--tools"], ["--allowedTools", "--allowed-tools"], ["--disallowedTools", "--disallowed-tools"]):
+        parser.add_argument(*names, nargs="*", action="extend")
+    parser.add_argument("prompt", nargs="*")
+    return parser.parse_intermixed_args(argv)
+
+
+def _tools(asked: argparse.Namespace, builder: str) -> list[str]:
+    """What the real claude would have with these options, if the Builder has it too.
+    Asking by name for anything more refuses the call."""
+    def entries(values) -> list[str]:
+        return lib._TOOL_RE.findall(" ".join(values or []))
+
+    def name(entry: str) -> str:
+        return entry.removesuffix("(./**)")
+
+    has = {name(entry) for entry in entries([builder])}
+    if has & {"Edit", "Write"}:
+        has |= {"Edit", "Write"}
+    named = entries(asked.tools) + entries(asked.allowedTools)
+    more = [entry for entry in named if name(entry) not in has or name(entry) not in FILE_TOOLS]
+    if more:
+        raise ValueError(f"it asks for {', '.join(more)}. A call gets at most those of {', '.join(FILE_TOOLS)} "
+                         "that the Builder has: this machine can't keep other tools inside the copy")
+    # Without --tools, claude can read its folder, whatever --allowedTools says.
+    given = entries(asked.tools) if asked.tools is not None else [*READ_TOOLS, *named]
+    denied = entries(asked.disallowedTools)
+    return [tool for tool in dict.fromkeys(map(name, given)) if tool in has and tool not in denied]
+
+
+def _read(path: Path) -> str:
+    """The commands write these files, so a link or a pipe put there must not be followed."""
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise OSError(f"{path.name} is not a file")
+        return file.read(100_000).decode("utf-8", "replace").replace("\r\n", "\n")
+
+
+def _write(path: Path, text: str) -> None:
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644), "w", encoding="utf-8") as file:
+        file.write(text)
+
+
+class _Calls:
+    """Answers the calls to Claude that the commands of one run make."""
+
+    def __init__(self, issue, config: dict, scratch: Path):
+        self.issue, self.config, self.scratch, self.records = issue, config, scratch, []
+
+    def serve(self, stop: threading.Event) -> None:
+        folder = self.scratch / "calls"
+        while not stop.wait(0.2):
+            for ready in folder.glob("*.ready"):
+                try:
+                    ready.unlink()
+                    args = _read(ready.with_suffix(".args")).split("\0")[:-1]
+                    code, text = self.answer(args, _read(ready.with_suffix(".stdin")))
+                    _write(ready.with_suffix(".out"), text + "\n")
+                    _write(ready.with_suffix(".done"), f"{code}\n")
+                except OSError as error:
+                    lib.log_event("try_it_call", self.issue, {"outcome": f"failed: {type(error).__name__}"})
+
+    def answer(self, argv: list[str], stdin: str) -> tuple[int, str]:
+        record = {"asked": " ".join(argv), "tools": "none given", "outcome": "refused", "answer": ""}
+        self.records.append(record)
+        as_json = False
+        try:
+            if len(self.records) > MAX_CALLS:
+                raise ValueError(f"only {MAX_CALLS} calls to Claude are allowed in one run")
+            asked = _options(argv)
+            as_json = asked.output_format == "json"
+            prompt = "\n\n".join([*asked.prompt, stdin.replace("\0", "")]).strip()
+            system = [f"{option}={value}" for option, value in (("--system-prompt", asked.system_prompt),
+                      ("--append-system-prompt", asked.append_system_prompt)) if value is not None]
+            record["asked"] = "\n".join([*system, prompt])
+            tools = _tools(asked, self.config.get("BUILDER_TOOLS", build.DEFAULT_TOOLS))
+            record["tools"] = ", ".join(tools) or "none"
+            if not prompt:
+                raise ValueError("it has no prompt")
+            code, text, record["outcome"] = self.call(prompt, tools, system)
+        except (ValueError, OSError) as error:
+            code, text = 1, f"factory: call to Claude refused: {error}"
+        record["answer"] = text
+        lib.log_event("try_it_call", self.issue, {"tools": record["tools"], "outcome": record["outcome"]})
+        if as_json:
+            text = json.dumps({"type": "result", "is_error": code != 0, "result": text})
+        return code, text
+
+    def call(self, prompt: str, tools: list[str], system: list[str]) -> tuple[int, str, str]:
+        lib.reset_daily_counters_if_new_day()
+        if lib.is_paused():
+            raise ValueError("the factory is pausing after a usage limit")
+        if lib.daily_limit_reached(self.config):
+            raise ValueError("the daily limit of Claude calls is reached, it starts again at midnight UTC")
+        found = shutil.which("claude")
+        if not found:
+            raise ValueError("claude was not found")
+        claude = Path(found).resolve()
+        program, path = claude, "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        if "node_modules" in claude.parts:  # installed with npm: it needs the packages beside it, and node
+            at = claude.parts.index("node_modules")
+            program = Path(*claude.parts[:at + 1])
+            if claude.parts[at - 1] == "lib":
+                program = program.parent.parent
+                path = f"{program}/bin:{path}"
+        root = self.scratch / "claude-root"
+        root.mkdir(exist_ok=True)
+        login = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude")) / ".credentials.json"
+        wall = ["unshare", "--user", "--map-root-user", "--mount", "--ipc", "--pid", "--fork", "--kill-child",
+                "sh", "-c", WALL, "sh", str(root), str(self.scratch / "work"), str(program), str(login),
+                str(CALL_SECONDS), str(claude)]
+        env = {"PATH": path, "HOME": "/tmp/home", "LANG": "C.UTF-8"}
+        env.update({name: os.environ[name] for name in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",
+                    "ANTHROPIC_BASE_URL", "HTTPS_PROXY") if name in os.environ})
+        tried = lib.run([*wall, "claude", "--version"], until_halted=True, env=env, stdin=subprocess.DEVNULL)
+        if tried.returncode != 0:
+            raise ValueError(f"this machine can't keep Claude inside the copy. {(tried.stderr or '').strip()[-300:]}")
+        rules = [rule for rule, names in (("Read(./**)", READ_TOOLS), ("Edit(./**)", ("Edit", "Write")))
+                 if set(names) & set(tools)]
+        flags = ["--tools", ",".join(tools), *(["--allowedTools", ",".join(rules)] if rules else []),
+                 "--disallowedTools", "Read(~/**),Read(//proc/**),Edit(./.harness/**)",
+                 "--setting-sources", "user", "--strict-mcp-config", *system]
+        started = time.monotonic()
+        # A leading dash would be read as an option.
+        result = lib.run_claude(" " + prompt if prompt.startswith("-") else prompt, ",".join(tools), "try_it",
+                                self.issue, env=env, wrap=wall, flags=flags)
+        if result.returncode == 0:
+            return 0, result.stdout.strip(), "answered"
+        late = time.monotonic() - started >= CALL_SECONDS
+        outcome = f"stopped: took longer than {CALL_SECONDS} seconds" if late else "failed"
+        return 1, (result.stderr or result.stdout or outcome).strip()[-2000:], outcome
+
+
+def _execute(todo: list[str], scratch: Path, calls: _Calls) -> tuple[list[tuple[str, str, str]], str, str]:
     """(command, result, output) for each, what would have been sent, and why they could not run, or ""."""
     done, sent = [], ""
     if HOST_CHANNEL or not shutil.which("unshare") or not shutil.which("setpriv"):
@@ -143,11 +337,20 @@ def _execute(todo: list[str], scratch: Path) -> tuple[list[tuple[str, str, str]]
         (tools / name).write_text(script, encoding="utf-8")
         (tools / name).chmod(0o755)
     env = {"PATH": "/factory-bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/tmp", "LANG": "C.UTF-8"}
+    (scratch / "calls").mkdir()
     for command in todo:
         started = time.monotonic()
-        result = lib.run(["unshare", "--user", "--map-root-user", "--mount", "--net", "--ipc", "--pid", "--fork",
-                          "--kill-child", "sh", "-c", SANDBOX, "sh", str(root), str(work), str(tools),
-                          modules, str(SECONDS), command], until_halted=True, env=env, stdin=subprocess.DEVNULL)
+        stop = threading.Event()
+        server = threading.Thread(target=calls.serve, args=(stop,), daemon=True)
+        server.start()
+        try:
+            result = lib.run(["unshare", "--user", "--map-root-user", "--mount", "--net", "--ipc", "--pid", "--fork",
+                              "--kill-child", "sh", "-c", SANDBOX, "sh", str(root), str(work), str(tools),
+                              modules, str(SECONDS), command, str(scratch / "calls")],
+                             until_halted=True, env=env, stdin=subprocess.DEVNULL)
+        finally:
+            stop.set()
+            server.join()  # a call still being answered ends by its own time limit
         marker, _, output = (result.stdout or "").partition("\n")
         if marker != STARTED:
             return done, sent, (result.stderr or "").strip()[-300:] or "the protection could not be set up"
@@ -166,8 +369,9 @@ def run(issue, issue_text: str, config: dict) -> tuple[str, str]:
     if not todo:
         return "", "The `## Try it` part has no command in a code block." if section(issue_text) else "The issue had no `## Try it`."
     with tempfile.TemporaryDirectory(prefix="factory-try-") as scratch:
+        calls = _Calls(issue, config, Path(scratch))
         try:
-            done, sent, problem = _execute(todo[:MAX_COMMANDS], Path(scratch))
+            done, sent, problem = _execute(todo[:MAX_COMMANDS], Path(scratch), calls)
         except OSError as error:
             done, sent, problem = [], "", str(error)
 
@@ -180,7 +384,9 @@ def run(issue, issue_text: str, config: dict) -> tuple[str, str]:
             parts.append(clean(f"Not run: this machine can't keep the commands protected. {problem}", 600))
         if len(todo) > MAX_COMMANDS:
             parts.append(f"Only the first {MAX_COMMANDS} commands are run.")
-        parts.append("Left to do: calls to Claude from inside this run are not built yet.")
+        for number, call in enumerate(calls.records[:MAX_CALLS + 1], 1):  # one refusal for too many is enough
+            parts.append(f"Call {number} to Claude, tools: {call['tools']} [{call['outcome']}]\n"
+                         f"Asked: {clean(call['asked'], keep)}\nAnswer: {clean(call['answer'], keep)}")
         parts.append("Would have been sent:\n" + (clean(sent.strip(), keep) or "nothing"))
         return "\n\n".join(parts)
 
