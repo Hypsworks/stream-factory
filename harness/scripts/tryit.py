@@ -92,8 +92,11 @@ for d in /bin /sbin /lib /lib32 /lib64; do
   if [ -L $d ]; then ln -s "$(readlink $d)" ".$d"; elif [ -d $d ]; then mkdir ".$d"; mount --rbind $d ".$d"; fi
 done
 mount --rbind /usr usr
-for f in /etc/alternatives /etc/ld.so.cache /etc/passwd /etc/group; do
-  if [ -d $f ]; then mkdir ".$f"; mount --rbind $f ".$f"; elif [ -f $f ]; then touch ".$f"; mount --bind $f ".$f"; fi
+# Of /opt only the browsers: the factory and its keys can be there. Browsers and workerd ask how many processors there are,
+# and workerd doesn't start without the public certificates.
+for f in /etc/alternatives /etc/ld.so.cache /etc/passwd /etc/group /etc/hosts /etc/nsswitch.conf /etc/localtime /etc/fonts /etc/ssl/certs \
+         /opt/chrome-headless-shell /opt/google /sys/devices/system/cpu; do
+  if [ -d $f ]; then mkdir -p ".$f"; mount --rbind $f ".$f"; elif [ -f $f ]; then touch ".$f"; mount --bind $f ".$f"; fi
 done
 mount --rbind "$tools" factory-bin
 for m in $(awk -v r="$root/" 'index($5, r) == 1 {print $5}' /proc/self/mountinfo); do mount -o remount,bind,ro "$m"; done
@@ -101,18 +104,35 @@ mount -t tmpfs -o size=512m,mode=1777 tmpfs tmp
 mount -t tmpfs -o mode=755 tmpfs dev
 for n in null zero random urandom; do touch dev/$n; mount --bind /dev/$n dev/$n; done
 ln -s /proc/self/fd dev/fd
-mount -t proc -o ro proc proc
+for n in 0:stdin 1:stdout 2:stderr; do ln -s fd/${n%:*} dev/${n#*:}; done
+mkdir dev/shm; mount -t tmpfs -o size=512m,mode=1777 tmpfs dev/shm  # browsers need it
+mount -t proc -o "$([ "$7" ] && echo rw || echo ro)" proc proc  # rw to map a user, see below
 mount --rbind "$copy" work
-mount --rbind "$(dirname "$root")/calls" factory-calls
+side=$(dirname "$root")
+if [ -d "$side/calls" ]; then mount --rbind "$side/calls" factory-calls; fi
 if [ -n "$modules" ]; then mkdir -p ".$modules"; mount --rbind "$modules" ".$modules"; mount -o remount,bind,ro ".$modules"; fi
+if [ "$8" ]; then  # tools write caches in node_modules: those land in a folder beside the copy, never in the original
+  mount -t overlay -o "userxattr,lowerdir=$8,upperdir=$side/changes,workdir=$side/overlay" overlay work/node_modules
+fi
 pivot_root . old
 cd /work
 umount -l /old
 rmdir /old
 mount -o remount,bind,ro /
 ip link set lo up 2>/dev/null || true
+if [ "$7" ]; then  # a browser's own sandbox refuses root, so the command gets another user; making it needs setfcap
+  as="setpriv --no-new-privs --inh-caps=-all --bounding-set=-all,+setfcap"
+  user="unshare --user --map-user=$7 --map-group=$7"
+  # A fresh repository of what is committed, made in here because git reads files of the change.
+  $as $user sh -ec 'mkdir "$HOME"; git init -q -b main; git update-index -z --add --stdin </factory-bin/.tracked
+    git -c user.name=factory -c user.email=factory@localhost commit -q --allow-empty -m "The version being checked"'
+fi
 echo '""" + STARTED + r"""'
 code=0
+if [ "$7" ]; then  # output as it comes, so none is lost when the run is stopped
+  $as timeout -s KILL "$limit" $user bash -c "$6" || code=$?
+  exit $code
+fi
 setpriv --no-new-privs --inh-caps=-all --bounding-set=-all timeout -s KILL "$limit" bash -c "$6" >/tmp/.out 2>&1 || code=$?
 tail -c 100000 /tmp/.out
 printf '\n%s\n' '""" + SENT + r"""'
@@ -127,6 +147,111 @@ SECRET_RE = re.compile(
     r"|(?<=://)[^/\s:@]*:[^/\s@]+(?=@)"
     r"|(?i:bearer\s+|authorization[\"']?\s*[=:]\s*[\"']?(?:[a-z]+\s+)?"
     r"|(?:api[_-]?key|[_-]key|token|secret|passw(?:or)?d)[\w-]*[\"']?\s*[=:]\s*[\"']?)[^\s\"',;]{8,}", re.DOTALL)
+
+
+class Unprotected(Exception):
+    """This machine can't wall a run off, so nothing was run."""
+
+
+ran_open = False  # set once something ran without protection, for the report
+
+
+def _wall(root: Path, work: Path, tools: Path, packages: str, seconds: int, command: str, user: str = "") -> list[str]:
+    """Runs a shell command without network. With a user id: as that user, in a git repository, its output as it comes."""
+    return ["unshare", "--user", "--map-root-user", "--mount", "--net", "--ipc", "--pid", "--fork",
+            "--kill-child", sys.executable, "-I", "-c", GUARD, "sh", "-c", SANDBOX, "sh", str(root), str(work), str(tools),
+            "", str(seconds), command, user, packages]
+
+
+def _project() -> tuple[list[str], str]:
+    """The committed files of the current folder, and the folder of its installed packages, or ""."""
+    listed = lib.run(["git", "ls-files", "-z"], errors="surrogateescape").stdout.split("\0")
+    files = [f for f in listed if f and (os.path.islink(f) or os.path.isfile(f))]
+    committed = any(f.split("/")[0] == "node_modules" for f in files)  # a link the branch committed could point anywhere
+    return files, str(Path("node_modules").resolve()) if Path("node_modules").is_dir() and not committed else ""
+
+
+def _duplicate(work: Path, files: list[str] | None, packages: str) -> None:
+    """Copy the current folder to work, or make it empty without files, with a place for the packages."""
+    if files is None:
+        work.mkdir()
+    else:
+        tracked = {part for f in files for part in (Path(f), *Path(f).parents)}  # these are copied whatever their name
+        shutil.copytree(".", work, symlinks=True, ignore=lambda folder, names: [
+            n for n in names if n == ".git" or n in ("node_modules", ".harness", "config.env") and Path(folder, n) not in tracked])
+    for folder in (work / "node_modules", work.parent / "changes", work.parent / "overlay") if packages else ():
+        folder.mkdir()
+
+
+def fresh_folder(folder: Path) -> Path:
+    """Make this folder if needed. The branch can have committed a link or a file there."""
+    if folder.is_symlink() or folder.is_file():
+        folder.unlink()
+    folder.mkdir(exist_ok=True)
+    return folder
+
+
+def _pictures(folder: Path) -> dict[str, bytes]:  # the project's code made these: a link must not be followed
+    return {f.name: f.read_bytes() for f in sorted(folder.glob("*.png")) if not folder.is_symlink() and f.is_file() and not f.is_symlink()}
+
+
+_MERGED = {"capture_output": False, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
+
+
+def open_run(cmd: list[str], shots: str = "", merge: bool = False) -> tuple[subprocess.CompletedProcess, dict[str, bytes]]:
+    """project_run without the protection, right in the current folder."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}  # verify.without_hooks is not for tests
+    if shots:
+        env["SCREENSHOTS"] = str(fresh_folder(Path(shots)).resolve())
+    result = lib.run(cmd, until_halted=True, env=env, **(_MERGED if merge else {}))
+    return result, _pictures(Path(shots)) if shots else {}
+
+
+def _closed_run(cmd: list[str], files: list[str] | None, packages: str, shots: str = "", merge: bool = False):
+    """(result, pictures, "") of a closed-off run on a duplicate, or (None, {}, why it did not start)."""
+    with tempfile.TemporaryDirectory(prefix="factory-run-") as scratch:
+        work, root, tools = Path(scratch, "work"), Path(scratch, "root"), Path(scratch, "bin")
+        try:
+            _duplicate(work, files, packages)
+            root.mkdir()
+            tools.mkdir()
+            (tools / ".tracked").write_bytes(os.fsencode("\0".join(files or [])))
+            (tools / "python").symlink_to("/usr/bin/python3")  # last on the PATH, for machines with only python3
+            env = {"PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/factory-bin", "HOME": "/tmp/home", "LANG": "C.UTF-8"}
+            if shots:
+                fresh_folder(work / shots)
+                env["SCREENSHOTS"] = f"/work/{shots}"
+            wall = _wall(root, work, tools, packages, lib.MAX_RUN_SECONDS + 60, shlex.join(cmd), str(os.getuid()))
+            result = lib.run(wall, until_halted=True, env=env, stdin=subprocess.DEVNULL, **(_MERGED if merge else {}))
+            _, started, output = (result.stdout or "").partition(STARTED + "\n")
+            if started or lib.is_halted():
+                result.stdout = output
+                return result, _pictures(work / shots) if shots else {}, ""
+            return None, {}, (result.stderr or result.stdout or "").strip()[-300:] or "it did not start"
+        except OSError as error:
+            return None, {}, str(error)
+
+
+def project_run(cmd: list[str], shots: str = "", merge: bool = False) -> tuple[subprocess.CompletedProcess, dict[str, bytes]]:
+    """The one way the factory runs a project's tests, check and prove: on a throwaway duplicate of the
+    current folder, with no network, logins or keys. shots names the folder in it for $SCREENSHOTS, whose
+    PNGs are returned. merge puts both outputs in stdout. Raises Unprotected unless OPEN_TESTS=true."""
+    global ran_open
+    problem = "It needs Linux with `unshare` and `setpriv`, and a user other than root."
+    if shutil.which("unshare") and shutil.which("setpriv") and os.getuid():
+        files, packages = _project()
+        problem = _closed_run(["true"], None, packages)[2]  # with nothing of the change, so a failure is the machine's
+        if not problem:
+            result, pictures, problem = _closed_run(cmd, files, packages, shots, merge)
+            if problem:  # the change can cause this itself, so it must never lead to a run without protection
+                result = subprocess.CompletedProcess(cmd, 1, "", f"The project's files could not be prepared for a closed-off run: {problem}")
+            return result, pictures
+    config = lib.load_config(lib.CONFIG_FILE) if lib.CONFIG_FILE.exists() else {}
+    if config.get("OPEN_TESTS", "").strip().lower() != "true":
+        raise Unprotected(problem)
+    ran_open = True
+    lib.log_event("open_run", "-", {"problem": problem})
+    return open_run(cmd, shots, merge)
 
 
 def redact(text: str, config: dict) -> str:
@@ -345,12 +470,8 @@ def _execute(todo: list[str], scratch: Path) -> tuple[list[tuple[str, str, str]]
     if not shutil.which("unshare") or not shutil.which("setpriv"):
         return done, sent, "It needs Linux with `unshare` and `setpriv`."
     work, root, tools = scratch / "work", scratch / "root", scratch / "bin"
-    shutil.copytree(".", work, symlinks=True,
-                    ignore=shutil.ignore_patterns(".git", "node_modules", ".harness", "config.env"))
-    modules = ""
-    if Path("node_modules").is_dir():
-        modules = str(Path("node_modules").resolve())
-        (work / "node_modules").symlink_to(modules)
+    files, packages = _project()
+    _duplicate(work, files, packages)
     root.mkdir()
     tools.mkdir()
     for name, script in STANDINS.items():
@@ -359,10 +480,8 @@ def _execute(todo: list[str], scratch: Path) -> tuple[list[tuple[str, str, str]]
     env = {"PATH": "/factory-bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/tmp", "LANG": "C.UTF-8"}
     for command in todo:
         started = time.monotonic()
-        result = lib.run(["unshare", "--user", "--map-root-user", "--mount", "--net", "--ipc", "--pid", "--fork",
-                          "--kill-child", sys.executable, "-I", "-c", GUARD,
-                          "sh", "-c", SANDBOX, "sh", str(root), str(work), str(tools),
-                          modules, str(SECONDS), command], until_halted=True, env=env, stdin=subprocess.DEVNULL)
+        result = lib.run(_wall(root, work, tools, packages, SECONDS, command), until_halted=True, env=env,
+                         stdin=subprocess.DEVNULL)
         marker, _, output = (result.stdout or "").partition("\n")
         if marker != STARTED:
             return done, sent, (result.stderr or "").strip()[-300:] or "the protection could not be set up"

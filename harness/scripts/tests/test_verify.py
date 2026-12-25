@@ -35,12 +35,19 @@ import lib  # noqa: E402
 import verify  # noqa: E402
 
 
+def _run_openly(test):  # the protection is tested in test_tryit.py, and these tests stand in for lib.run
+    patched = mock.patch.object(verify.tryit, "project_run", verify.tryit.open_run)
+    patched.start()
+    test.addCleanup(patched.stop)
+
+
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], cwd=cwd, text=True, capture_output=True, check=True)
 
 
 class PreFixTestOutputTest(unittest.TestCase):
     def setUp(self):
+        _run_openly(self)
         self.tmpdir = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: shutil.rmtree(self.tmpdir, ignore_errors=True))
 
@@ -105,6 +112,7 @@ class PreFixTestOutputNewSourceFileTest(unittest.TestCase):
     must not see the new file's post-fix content."""
 
     def setUp(self):
+        _run_openly(self)
         self.tmpdir = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: shutil.rmtree(self.tmpdir, ignore_errors=True))
 
@@ -187,6 +195,7 @@ class EveryPythonTestFolderTest(unittest.TestCase):
     failing = passing.replace("pass\n", "self.fail('BROKEN')\n")
 
     def setUp(self):
+        _run_openly(self)
         self.tmpdir = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: shutil.rmtree(self.tmpdir, ignore_errors=True))
         old_cwd = os.getcwd()
@@ -243,6 +252,7 @@ class PreFixTestOutputPythonDispatchTest(unittest.TestCase):
     feedback: that fallback broke pre-fix evidence for non-JS test files)."""
 
     def setUp(self):
+        _run_openly(self)
         self.tmpdir = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: shutil.rmtree(self.tmpdir, ignore_errors=True))
 
@@ -292,6 +302,7 @@ class PreFixTestOutputPythonDiscoveryStyleTest(unittest.TestCase):
     test actually discriminates between pre-fix and post-fix source."""
 
     def setUp(self):
+        _run_openly(self)
         self.tmpdir = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: shutil.rmtree(self.tmpdir, ignore_errors=True))
 
@@ -338,6 +349,7 @@ class PreFixTestOutputPythonDiscoveryStyleTest(unittest.TestCase):
 
 class PreFixJavaScriptRunnerTest(unittest.TestCase):
     def _command_for(self, detected):
+        _run_openly(self)
         calls = []
 
         def fake_run(cmd, **kwargs):
@@ -452,6 +464,7 @@ class _MainPipelineTestBase(unittest.TestCase):
     branch = "auto/issue-62"
 
     def setUp(self):
+        _run_openly(self)
         self.repo_dir = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: shutil.rmtree(self.repo_dir, ignore_errors=True))
 

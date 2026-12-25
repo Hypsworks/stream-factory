@@ -78,7 +78,7 @@ def run_test_cmd(cmds: list[list[str]]) -> tuple[bool, str]:
     """Run every command; the tests pass only when all of them do."""
     if not cmds:
         return False, "no test runner detected (checked package.json scripts.test, run_tests.sh and test_*.py)"
-    runs = [(cmd, lib.run(cmd, until_halted=True)) for cmd in cmds]
+    runs = [(cmd, tryit.project_run(cmd)[0]) for cmd in cmds]
     if len(runs) == 1:
         result = runs[0][1]
         return result.returncode == 0, result.stdout + result.stderr
@@ -101,11 +101,13 @@ def run_repo_check(changed: list[str]) -> tuple[int, str, dict[str, bytes]]:
     check could not run), its output, and the pictures it saved."""
     if "check" not in npm_scripts():
         return 0, "", {}
-    folder = Path(SCREENSHOT_DIR).resolve()
-    folder.mkdir(exist_ok=True)
-    result = lib.run(["npm", "run", "--silent", "check", "--", *changed], until_halted=True,
-                     env={**os.environ, "SCREENSHOTS": str(folder)})
-    pictures = {f.name: f.read_bytes() for f in sorted(folder.glob("*.png"))}
+    result, pictures = tryit.project_run(["npm", "run", "--silent", "check", "--", *changed], shots=SCREENSHOT_DIR)
+    # Into this copy, for the reviewer. Never through a link the branch brought along.
+    folder = tryit.fresh_folder(Path(SCREENSHOT_DIR))
+    for name, data in pictures.items():
+        if not (folder / name).is_dir():
+            (folder / name).unlink(missing_ok=True)  # a link is replaced, not written through
+            (folder / name).write_bytes(data)
     return result.returncode, result.stdout + result.stderr, pictures
 
 
@@ -116,8 +118,7 @@ def run_prove() -> str | None:
     if "prove" not in npm_scripts():
         return None
     # One stream, so the last lines really are the last ones printed.
-    result = lib.run(["npm", "run", "--silent", "prove"], until_halted=True,
-                     capture_output=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    result, _ = tryit.project_run(["npm", "run", "--silent", "prove"], merge=True)
     if result.returncode == 0:
         return ""
     output = ((result.stdout or "") + (result.stderr or "")).strip()
@@ -266,6 +267,9 @@ def report(issue, base: str, branch: str, checked: bool, doubts: dict[str, float
     if not told:
         told = [lib.run(["git", "log", "--reverse", "--format=%B", f"{base}..{branch}"]).stdout.strip()]
     lines = [told[-1], "", "### Checked", "- The tests pass.", tested]
+    if tryit.ran_open:
+        lines.append("- ⚠️ **The tests ran without protection** (`OPEN_TESTS=true`), as did any `check` and `prove`: "
+                     "they could use the network and whatever the factory's user can.")
     if checked:
         lines.append("- The project's own check (`npm run check`) passes.")
     lines.append("- A second agent, which only sees the result, approved it.")
@@ -377,7 +381,7 @@ def pre_fix_test_output(base: str, branch: str, test_files: list[str]) -> str:
         if not Path(f).is_file():
             continue
         if f.endswith(".sh"):
-            result = lib.run(["bash", f], until_halted=True)
+            result = tryit.project_run(["bash", f])[0]
         elif f.endswith(".py"):
             # Dispatch through unittest (matching detect_test_cmd()'s own
             # convention) instead of `python f`, which only executes tests
@@ -386,10 +390,10 @@ def pre_fix_test_output(base: str, branch: str, test_files: list[str]) -> str:
             # otherwise just get imported, run zero assertions, and exit 0
             # with no output (issue #52).
             module = f[:-len(".py")].replace("\\", "/").replace("/", ".")
-            result = lib.run(["python", "-m", "unittest", module], until_halted=True)
+            result = tryit.project_run(["python", "-m", "unittest", module])[0]
         else:
             # Use the repo's own test runner; not every JavaScript repo has Jest.
-            result = lib.run(["npm", "test", "--", f] if detect_test_cmd() == [["npm", "test"]] else ["npx", "jest", f], until_halted=True)
+            result = tryit.project_run(["npm", "test", "--", f] if detect_test_cmd() == [["npm", "test"]] else ["npx", "jest", f])[0]
         chunks.append(f"--- {f} ---\n{result.stdout + result.stderr}")
 
     lib.run(["git", "checkout", branch, "--", "."])
@@ -414,6 +418,19 @@ def ask_reviewer(issue, branch: str, base: str, issue_text: str, test_output: st
         "verify", issue, model=model,
     )
     return verdict, doubts, about_tests
+
+
+@contextlib.contextmanager
+def without_hooks():
+    """No git command in here runs hooks: with a core.hooksPath inside the project (husky), they are the change's own."""
+    before, n = dict(os.environ), int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    os.environ.update({"GIT_CONFIG_COUNT": str(n + 2), f"GIT_CONFIG_KEY_{n}": "core.hooksPath", f"GIT_CONFIG_VALUE_{n}": os.devnull,
+                       f"GIT_CONFIG_KEY_{n + 1}": "core.fsmonitor", f"GIT_CONFIG_VALUE_{n + 1}": "false"})
+    try:
+        yield
+    finally:
+        os.environ.clear()
+        os.environ.update(before)
 
 
 @contextlib.contextmanager
@@ -454,7 +471,7 @@ def remove_leftovers(branch: str) -> None:
 
 
 def main() -> int:
-    with review_lock(sys.argv[2]) as alone:
+    with without_hooks(), review_lock(sys.argv[2]) as alone:
         return review(alone)
 
 
@@ -488,6 +505,7 @@ def review(alone: bool) -> int:
     about_tests: list[str] = []
     together, moved = ("", "", ""), False
     unapproved, material, tried = False, "", ""
+    unprotected = ""
     try:
         gate_passed, gate_reason = gate.check_gate(issue, branch, base, config)
         if gate_passed:
@@ -524,6 +542,8 @@ def review(alone: bool) -> int:
                         together = test_together(tested_sha, main_sha, changed, not proved)
                     except RuntimeError as error:
                         together = ("stop", "the combined version could not be tested", str(error))
+    except tryit.Unprotected as error:
+        unprotected = str(error)
     finally:
         os.chdir(old_cwd)
         remove_copy(workdir)
@@ -532,6 +552,10 @@ def review(alone: bool) -> int:
         # Still labelled in-review, so run.py verifies it again once halt.lock is removed.
         print("VERIFY STOPPED: halt.lock found, nothing merged")
         return 1
+
+    if unprotected:
+        return stop(issue, "this machine can't run the project's code protected, so it was not run "
+                           "(`OPEN_TESTS=true` in `config.env` allows it without protection)", unprotected)
 
     if not gate_passed:
         if gate_reason.startswith(GATE_RETRY):

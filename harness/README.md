@@ -39,8 +39,23 @@ An agent that may change files can do that only inside the project folder it wor
 in, and never in `.harness/` there. A `Write` or `Edit` without a path in
 `BUILDER_TOOLS` is limited the same way; an entry with a path stays as you wrote it
 (outside `.harness/`), and only `Edit(path)` has an effect, not `Write(path)`. Reading is
-not limited. **This is no sandbox**: a test command runs any code the agent wrote,
-with the rights of the factory's user, and so can other commands you allow.
+not limited. **This is no sandbox**: a test or other command the Builder starts itself is **not closed off**
+and runs any code it wrote with the rights of the factory's user.
+
+When the factory itself runs the tests, `npm run check` or `npm run prove`, that is closed off: on a throwaway
+duplicate, with no internet, logins, keys or environment variables, and nothing else of the factory's user. Only
+PNGs in `$SCREENSHOTS` are kept; what one run builds is gone in the next. It works for:
+- Linux with `unshare`, `setpriv`, seccomp (x86-64 or ARM64) and overlayfs, and `node`, `npm`, `python3` and `git` under `/usr`;
+- an npm project with one `node_modules` at the top, or none. Caches written in it are thrown away afterwards;
+- tests that build the site and start a server on `127.0.0.1` (Astro, `wrangler`), with an empty home folder;
+- a headless browser the project starts from `/opt/chrome-headless-shell/chrome-headless-shell`, `/usr/bin/chromium`
+  or `/usr/bin/google-chrome`. Nothing else in `/opt` is visible;
+- tests that use git: they see a fresh repository with one commit, without remotes, sign-in or your settings.
+
+Version managers, pnpm, yarn, workspaces, `pip install --user`, Puppeteer's and Playwright's own browser folders,
+running as root, macOS and Windows need `OPEN_TESTS=true` or may not work. Where the protection can't be set up,
+nothing runs and the work stops for you; with `OPEN_TESTS=true` in `config.env` it runs there unprotected, and the
+report says so. The gate's `npm run lint` is **not closed off** either.
 
 When the gate refuses work because no test file changed, the change is too large
 (lines or binary files) or lint failed, it goes back to the Builder with the reason,
