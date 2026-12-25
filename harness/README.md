@@ -320,7 +320,8 @@ pick up where it left off.
 - `MAX_RETRIES` per issue before `state:needs-human`, counting send-backs by the
   Verifier, the tests, `npm run check` and the gate's fixable reasons
 - `MAX_OPEN_AUTO_ISSUES` — Scanner stops filing once backlog this large
-- `MAX_REJECT_RATE` over trailing N issues — Overseer halts daemon
+- `MAX_REJECT_RATE` over the last N verdicts — Overseer halts daemon. Turned on again, it
+  starts counting anew, so it needs N new verdicts to stop for this again
 - `MAX_DAILY_CYCLES` — hard daily ceiling, Overseer halts daemon
 - `MAX_DAILY_CLAUDE_CALLS` — hard daily ceiling, waits for the next day (midnight UTC)
 - oscillation check in gate.py — same file touched by 3+ consecutive

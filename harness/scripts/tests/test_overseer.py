@@ -93,6 +93,15 @@ class CheckRejectRateTest(RejectRateTestBase):
         self.assertTrue(ok, reason)
 
 
+    def test_counts_anew_after_it_stopped_for_this(self):
+        rejects = [{"event": "verify_reject_retry", "issue": "1"}] * 10
+        stop = {"event": "halt", "issue": "-", "reason": "site: reject rate 1.00 over last 10 verdicts exceeds 0.5"}
+        other = {"event": "halt", "issue": "-", "reason": "site: daily cycle cap reached (9)"}
+        for entries, expected in ((rejects + [stop], True), (rejects + [stop] + rejects[:9], True),
+                                  (rejects + [stop] + rejects, False), (rejects + [other], False)):
+            _write_log(self.log_file, entries)
+            self.assertEqual(overseer.check_reject_rate(self.CONFIG)[0], expected)
+
     def test_zero_turns_it_off(self):
         for entries in ([], [{"event": "verify_reject_final", "issue": "1"}] * 20):
             _write_log(self.log_file, entries)
