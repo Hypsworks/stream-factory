@@ -62,7 +62,6 @@ class TryItTest(unittest.TestCase):
                       "gh api repos/o/r/comments -f body=hi\ngh api -X PUT x --input -\ndata", out)
         self.assertEqual(out.count("[passed]"), 2)  # >/dev/null works too
         self.assertEqual(out.count("reading from GitHub is not possible"), 2)
-        self.assertIn("calls to Claude from inside this run are not built", out)
 
     def test_nothing_outside_the_copy_can_be_read_or_changed(self):
         secret = Path(__file__).resolve()  # stands for config.env: any file of the factory
