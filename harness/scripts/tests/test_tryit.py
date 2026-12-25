@@ -140,6 +140,101 @@ class TryItTest(unittest.TestCase):
         self.assertTrue(tryit.changed("141", issue("echo edited")))
 
 
+class ProjectRunTest(unittest.TestCase):
+    """The factory's own runs of a project's tests, check and prove."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        (self.tmp / "copy").mkdir()
+        (self.tmp / "secret").write_text("the-login", encoding="utf-8")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.tmp / "copy")
+        mock.patch.multiple(lib, CONFIG_FILE=self.tmp / "config.env", log_event=mock.Mock(), is_halted=lambda: False).start()
+        mock.patch.object(tryit, "ran_open", False).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def run_code(self, code: str, **options):
+        try:
+            result, pictures = tryit.project_run(["python3", "-c", code], **options)
+        except tryit.Unprotected as error:
+            self.skipTest(str(error))
+        return result.returncode, result.stdout + (result.stderr or ""), pictures
+
+    def test_nothing_outside_the_copy_can_be_read_or_changed(self):
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "from-the-factory"}):
+            code, out, _ = self.run_code(
+                "import os\nprint(os.environ.get('GH_TOKEN'))\nopen('made', 'w').write('x')\n"
+                f"open({str(self.tmp / 'secret')!r}).read()")
+        self.assertEqual(code, 1)
+        self.assertIn("FileNotFoundError", out)
+        self.assertNotIn("from-the-factory", out)
+        self.assertFalse(Path("made").exists())  # it ran on a duplicate
+
+    def test_no_internet_but_a_local_server_works(self):
+        code, out, _ = self.run_code("import socket; socket.create_connection(('1.1.1.1', 443), 5)")
+        self.assertIn("Network is unreachable", out)
+        code, out, _ = self.run_code(
+            "import socket\nserver = socket.create_server(('127.0.0.1', 0))\n"
+            "socket.create_connection(server.getsockname(), 5)\nprint('served')")
+        self.assertEqual((code, out), (0, "served\n"))
+
+    def test_pictures_come_back_but_never_through_a_link(self):
+        Path("shots").symlink_to(self.tmp)  # as a branch could commit it
+        _, _, pictures = self.run_code(
+            "import os\nf = os.environ['SCREENSHOTS']\nopen(f + '/a.png', 'w').write('seen')\n"
+            f"os.symlink({str(self.tmp / 'secret')!r}, f + '/b.png')", shots="shots")
+        self.assertEqual(pictures, {"a.png": b"seen"})
+        self.assertFalse((self.tmp / "a.png").exists())
+
+    def test_a_committed_link_as_node_modules_is_not_opened(self):
+        subprocess.run(["git", "init", "-q"], check=True)
+        Path("node_modules").symlink_to(self.tmp)
+        subprocess.run(["git", "add", "node_modules"], check=True)
+        _, out, _ = self.run_code(f"import os; print(os.path.exists({str(self.tmp / 'secret')!r}))")
+        self.assertEqual(out, "False\n")
+
+    def test_time_limit_and_merged_output(self):
+        with mock.patch.object(lib, "MAX_RUN_SECONDS", 2):
+            code, out, _ = self.run_code("import sys, time\nprint('begun', file=sys.stderr, flush=True)\ntime.sleep(30)", merge=True)
+        self.assertNotEqual(code, 0)
+        self.assertIn("begun", out)
+
+    def test_without_the_protection(self):
+        with mock.patch.object(tryit, "SANDBOX", "echo no namespaces here >&2; exit 1"):
+            with self.assertRaisesRegex(tryit.Unprotected, "no namespaces here|unshare"):
+                tryit.project_run(["python3", "-c", "open('ran', 'w')"])
+            self.assertFalse(Path("ran").exists())
+            (self.tmp / "config.env").write_text("OPEN_TESTS=true\n", encoding="utf-8")
+            self.assertEqual(tryit.project_run(["python3", "-c", "open('ran', 'w')"])[0].returncode, 0)
+        self.assertTrue(Path("ran").exists())
+        self.assertTrue(tryit.ran_open)
+
+
+class UnprotectedReviewTest(test_verify._MainPipelineTestBase):
+    verdict_text = "VERDICT: APPROVE\n"
+    existing_pr_num = "5"
+    retry_label = ""
+    auto_merge = "false"
+
+    def test_the_work_stops_for_a_person(self):
+        with mock.patch.object(tryit, "project_run", side_effect=tryit.Unprotected("no namespaces")):
+            self.assertEqual(self._run_main(), 1)
+        said = self._gh_call("gh", "issue", "comment")[-1]
+        self.assertIn("OPEN_TESTS=true", said)
+        self.assertIn("no namespaces", said)
+        self.assertEqual(self.claude_calls, 0)
+        self.assertIsNotNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", "state:needs-human"))
+
+    def test_the_report_says_when_it_ran_open(self):
+        for opened in (False, True):
+            self.gh_calls = []
+            with mock.patch.object(tryit, "ran_open", opened):
+                self.assertEqual(self._run_main(), 0)
+            said = self._gh_call("gh", "issue", "comment")[-1]
+            self.assertEqual("ran without protection" in said, opened)
+
+
 class ReviewTest(test_verify._MainPipelineTestBase):
     verdict_text = "VERDICT: APPROVE\n"
     existing_pr_num = "5"

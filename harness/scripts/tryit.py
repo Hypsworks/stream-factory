@@ -1,4 +1,5 @@
-"""Runs the commands under an issue's `## Try it` heading in Linux namespaces, walled off."""
+"""Runs a project's code in Linux namespaces, walled off: its tests, check and prove, and the
+commands under an issue's `## Try it` heading."""
 import argparse
 import hashlib
 import http.server
@@ -8,6 +9,7 @@ import re
 import secrets
 import shlex
 import shutil
+import site
 import stat
 import subprocess
 import sys
@@ -92,7 +94,7 @@ for d in /bin /sbin /lib /lib32 /lib64; do
   if [ -L $d ]; then ln -s "$(readlink $d)" ".$d"; elif [ -d $d ]; then mkdir ".$d"; mount --rbind $d ".$d"; fi
 done
 mount --rbind /usr usr
-for f in /etc/alternatives /etc/ld.so.cache /etc/passwd /etc/group; do
+for f in /etc/alternatives /etc/ld.so.cache /etc/passwd /etc/group /etc/hosts /etc/fonts; do
   if [ -d $f ]; then mkdir ".$f"; mount --rbind $f ".$f"; elif [ -f $f ]; then touch ".$f"; mount --bind $f ".$f"; fi
 done
 mount --rbind "$tools" factory-bin
@@ -101,10 +103,15 @@ mount -t tmpfs -o size=512m,mode=1777 tmpfs tmp
 mount -t tmpfs -o mode=755 tmpfs dev
 for n in null zero random urandom; do touch dev/$n; mount --bind /dev/$n dev/$n; done
 ln -s /proc/self/fd dev/fd
+for n in 0:stdin 1:stdout 2:stderr; do ln -s fd/${n%:*} dev/${n#*:}; done
+mkdir dev/shm
+mount -t tmpfs -o size=512m,mode=1777 tmpfs dev/shm  # browsers need it
 mount -t proc -o ro proc proc
 mount --rbind "$copy" work
-mount --rbind "$(dirname "$root")/calls" factory-calls
-if [ -n "$modules" ]; then mkdir -p ".$modules"; mount --rbind "$modules" ".$modules"; mount -o remount,bind,ro ".$modules"; fi
+if [ -d "$(dirname "$root")/calls" ]; then mount --rbind "$(dirname "$root")/calls" factory-calls; fi
+printf '%s\n' "$modules" | while IFS= read -r m; do  # one folder a line, all read only
+  if [ -n "$m" ]; then mkdir -p ".$m"; mount --rbind "$m" ".$m"; mount -o remount,bind,ro ".$m"; fi
+done
 pivot_root . old
 cd /work
 umount -l /old
@@ -113,6 +120,10 @@ mount -o remount,bind,ro /
 ip link set lo up 2>/dev/null || true
 echo '""" + STARTED + r"""'
 code=0
+if [ "$7" ]; then  # output as it comes, so none is lost when the run is stopped
+  setpriv --no-new-privs --inh-caps=-all --bounding-set=-all timeout -s KILL "$limit" bash -c "$6" || code=$?
+  exit $code
+fi
 setpriv --no-new-privs --inh-caps=-all --bounding-set=-all timeout -s KILL "$limit" bash -c "$6" >/tmp/.out 2>&1 || code=$?
 tail -c 100000 /tmp/.out
 printf '\n%s\n' '""" + SENT + r"""'
@@ -127,6 +138,108 @@ SECRET_RE = re.compile(
     r"|(?<=://)[^/\s:@]*:[^/\s@]+(?=@)"
     r"|(?i:bearer\s+|authorization[\"']?\s*[=:]\s*[\"']?(?:[a-z]+\s+)?"
     r"|(?:api[_-]?key|[_-]key|token|secret|passw(?:or)?d)[\w-]*[\"']?\s*[=:]\s*[\"']?)[^\s\"',;]{8,}", re.DOTALL)
+
+
+class Unprotected(Exception):
+    """This machine can't wall a run off, so nothing was run."""
+
+
+ran_open = False  # set once something ran without protection, for the report
+
+
+def _wall(root: Path, work: Path, tools: Path, readonly: list[str], seconds: int, command: str,
+          net: bool = False, direct: bool = False) -> list[str]:
+    """The arguments that run a shell command walled off. net leaves the network on, direct the output as it is."""
+    return ["unshare", "--user", "--map-root-user", "--mount", *([] if net else ["--net"]), "--ipc", "--pid", "--fork",
+            "--kill-child", sys.executable, "-I", "-c", GUARD, "sh", "-c", SANDBOX, "sh", str(root), str(work), str(tools),
+            "\n".join(readonly), str(seconds), command, *(["direct"] if direct else [])]
+
+
+def _duplicate(work: Path) -> str:
+    """Copy the current folder to work. Returns the folder of its installed packages, or ""."""
+    shutil.copytree(".", work, symlinks=True,
+                    ignore=shutil.ignore_patterns(".git", "node_modules", ".harness", "config.env"))
+    modules = Path("node_modules")
+    # A link the branch committed itself could point anywhere, so only one git doesn't know is followed.
+    if not modules.is_dir() or modules.is_symlink() and lib.run(["git", "ls-files", "--error-unmatch", "node_modules"]).returncode == 0:
+        return ""
+    (work / "node_modules").symlink_to(modules.resolve())
+    return str(modules.resolve())
+
+
+def _installed() -> tuple[list[str], dict[str, str]]:
+    """What a test run needs from outside /usr (Python packages, browsers, node), and its environment."""
+    home, bins = Path.home().resolve(), []
+    env = {"HOME": "/tmp", "LANG": "C.UTF-8", "PYTHONUSERBASE": site.getuserbase()}
+    folders = [site.getusersitepackages()]
+    for name, cache in (("PLAYWRIGHT_BROWSERS_PATH", "ms-playwright"), ("PUPPETEER_CACHE_DIR", "puppeteer")):
+        env[name] = os.environ.get(name) or str(home / ".cache" / cache)
+        folders.append(env[name])
+    for found in filter(None, map(shutil.which, ("node", "npm", "python"))):
+        for file in (Path(found), Path(found).resolve()):
+            prefix = file.parent.parent
+            # Never the home folder or ~/.local as a whole: keys are saved there.
+            if not prefix.is_relative_to("/usr") and not home.is_relative_to(prefix) and prefix != home / ".local":
+                folders.append(str(prefix))
+                bins.append(str(file.parent))
+    env["PATH"] = ":".join(dict.fromkeys([*bins, "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"]))
+    return sorted(folder for folder in set(folders) if Path(folder).is_dir()), env  # outer folders first
+
+
+def _pictures(folder: Path) -> dict[str, bytes]:  # the project's code made these: a link must not be followed
+    if folder.is_symlink():
+        return {}
+    return {f.name: f.read_bytes() for f in sorted(folder.glob("*.png")) if f.is_file() and not f.is_symlink()}
+
+
+_MERGED = {"capture_output": False, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
+
+
+def open_run(cmd: list[str], shots: str = "", merge: bool = False) -> tuple[subprocess.CompletedProcess, dict[str, bytes]]:
+    """project_run without the protection, right in the current folder."""
+    env, folder = None, Path(shots).resolve()
+    if shots:
+        folder.mkdir(exist_ok=True)
+        env = {**os.environ, "SCREENSHOTS": str(folder)}
+    result = lib.run(cmd, until_halted=True, env=env, **(_MERGED if merge else {}))
+    return result, _pictures(folder) if shots else {}
+
+
+def project_run(cmd: list[str], shots: str = "", merge: bool = False) -> tuple[subprocess.CompletedProcess, dict[str, bytes]]:
+    """The one way the factory runs a project's tests, check and prove: on a throwaway duplicate of the
+    current folder, with no network, logins or keys. shots names the folder in it for $SCREENSHOTS, whose
+    PNGs are returned. merge puts both outputs in stdout. Raises Unprotected unless OPEN_TESTS=true."""
+    global ran_open
+    problem = "It needs Linux with `unshare` and `setpriv`."
+    if shutil.which("unshare") and shutil.which("setpriv"):
+        with tempfile.TemporaryDirectory(prefix="factory-run-") as scratch:
+            work, root, tools = Path(scratch, "work"), Path(scratch, "root"), Path(scratch, "bin")
+            try:
+                modules = _duplicate(work)
+                root.mkdir()
+                tools.mkdir()
+                folders, env = _installed()
+                if shots:
+                    if (work / shots).is_symlink():
+                        (work / shots).unlink()
+                    (work / shots).mkdir(exist_ok=True)
+                    env["SCREENSHOTS"] = f"/work/{shots}"
+                # lib.run has the time limit and halt.lock; the one inside is only a backstop.
+                wall = _wall(root, work, tools, [modules, *folders], lib.MAX_RUN_SECONDS + 60, shlex.join(cmd), direct=True)
+                result = lib.run(wall, until_halted=True, env=env, stdin=subprocess.DEVNULL, **(_MERGED if merge else {}))
+                _, started, output = (result.stdout or "").partition(STARTED + "\n")
+                if started or lib.is_halted():
+                    result.stdout = output
+                    return result, _pictures(work / shots) if shots else {}
+                problem = (result.stderr or result.stdout or "").strip()[-300:] or "the protection could not be set up"
+            except OSError as error:
+                problem = str(error)
+    config = lib.load_config(lib.CONFIG_FILE) if lib.CONFIG_FILE.exists() else {}
+    if config.get("OPEN_TESTS", "").strip().lower() != "true":
+        raise Unprotected(problem)
+    ran_open = True
+    lib.log_event("open_run", "-", {"problem": problem})
+    return open_run(cmd, shots, merge)
 
 
 def redact(text: str, config: dict) -> str:
@@ -312,9 +425,8 @@ class _Calls:
             *(["--allowedTools", ",".join(rules)] if rules else []), "--disallowedTools", ",".join(["Read(//proc/**)", *denied]),
             "--setting-sources", "user", "--strict-mcp-config", *system, "--output-format", "json",
             *(["--model", self.config["CLAUDE_MODEL"]] if self.config.get("CLAUDE_MODEL") else [])])
-        wall = ["unshare", "--user", "--map-root-user", "--mount", "--ipc", "--pid", "--fork", "--kill-child", sys.executable, "-I", "-c", GUARD,
-                "sh", "-c", SANDBOX, "sh", str(folder / "root"), str(self.scratch / "work"), str(folder / "tools"),
-                "" if str(claude).startswith("/usr/") else str(claude.parent), str(CALL_SECONDS), command]
+        wall = _wall(folder / "root", self.scratch / "work", folder / "tools",
+                     [] if str(claude).startswith("/usr/") else [str(claude.parent)], CALL_SECONDS, command, net=True)
         stand_in = secrets.token_hex(16)  # all Claude ever has, and only the relay of this call takes it
         header, kind = ("x-api-key", "") if name == "ANTHROPIC_API_KEY" else ("authorization", "Bearer ")
         relay = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Relay)
@@ -345,12 +457,7 @@ def _execute(todo: list[str], scratch: Path) -> tuple[list[tuple[str, str, str]]
     if not shutil.which("unshare") or not shutil.which("setpriv"):
         return done, sent, "It needs Linux with `unshare` and `setpriv`."
     work, root, tools = scratch / "work", scratch / "root", scratch / "bin"
-    shutil.copytree(".", work, symlinks=True,
-                    ignore=shutil.ignore_patterns(".git", "node_modules", ".harness", "config.env"))
-    modules = ""
-    if Path("node_modules").is_dir():
-        modules = str(Path("node_modules").resolve())
-        (work / "node_modules").symlink_to(modules)
+    modules = _duplicate(work)
     root.mkdir()
     tools.mkdir()
     for name, script in STANDINS.items():
@@ -359,10 +466,8 @@ def _execute(todo: list[str], scratch: Path) -> tuple[list[tuple[str, str, str]]
     env = {"PATH": "/factory-bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/tmp", "LANG": "C.UTF-8"}
     for command in todo:
         started = time.monotonic()
-        result = lib.run(["unshare", "--user", "--map-root-user", "--mount", "--net", "--ipc", "--pid", "--fork",
-                          "--kill-child", sys.executable, "-I", "-c", GUARD,
-                          "sh", "-c", SANDBOX, "sh", str(root), str(work), str(tools),
-                          modules, str(SECONDS), command], until_halted=True, env=env, stdin=subprocess.DEVNULL)
+        result = lib.run(_wall(root, work, tools, [modules], SECONDS, command), until_halted=True, env=env,
+                         stdin=subprocess.DEVNULL)
         marker, _, output = (result.stdout or "").partition("\n")
         if marker != STARTED:
             return done, sent, (result.stderr or "").strip()[-300:] or "the protection could not be set up"

@@ -76,6 +76,7 @@ class ReviewTestTest(unittest.TestCase):
                             STATE_FILE=self.data / "state.json", LOG_FILE=self.data / "log.jsonl",
                             CONFIG_FILE=root / "config.env").start()
         mock.patch.object(verify, "ask_jev", lambda *a: ({}, [])).start()
+        mock.patch.object(verify.tryit, "project_run", verify.tryit.open_run).start()  # protection: test_tryit.py
         lib._write_state({"daily_claude_calls": 0})
 
     def git(self, *args):

@@ -136,6 +136,8 @@ def review(case: dict, template: str, model: str) -> str:
             if result.returncode:
                 return "the Verifier did not run"
             return "approve" if verify.approved(result.stdout) else "reject"
+        except verify.tryit.Unprotected:
+            return "its tests can't run protected here"
         finally:
             os.chdir(repo)
 

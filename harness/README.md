@@ -2,7 +2,8 @@
 
 **Experimental.** So far it has run on its own code and built one small fix
 elsewhere. The Builder can run
-tests, so it can run any code it writes: use a throwaway machine or container,
+tests, so it can run any code it writes, and those runs of its own are **not
+closed off**: use a throwaway machine or container,
 and a repo you can afford to break.
 
 Five agents (Scanner, Triager, Builder, Verifier, Tuner) + one deterministic gate +
@@ -39,8 +40,26 @@ An agent that may change files can do that only inside the project folder it wor
 in, and never in `.harness/` there. A `Write` or `Edit` without a path in
 `BUILDER_TOOLS` is limited the same way; an entry with a path stays as you wrote it
 (outside `.harness/`), and only `Edit(path)` has an effect, not `Write(path)`. Reading is
-not limited. **This is no sandbox**: a test command runs any code the agent wrote,
-with the rights of the factory's user, and so can other commands you allow.
+not limited. **This is no sandbox**: a test command the Builder starts itself runs any code it wrote,
+with the rights of the factory's user, and so can other commands you allow. Those are not closed off.
+
+## Closed-off test runs
+When the factory itself runs the project's tests, `npm run check` or `npm run prove` (also on the version
+before the fix and combined with the newest main), it does so closed off:
+
+- on a throwaway duplicate of the review's copy, without `.git`;
+- with no internet, but a local server on `127.0.0.1` works;
+- with no logins, keys or environment variables, and nothing else of the factory's user readable or changeable;
+- with installed packages (`node_modules`, your Python packages, node) and Playwright's or Puppeteer's
+  browsers, read only. PNGs saved in `$SCREENSHOTS` are kept.
+
+So a test that needs the internet or git history fails, and what one run builds is gone in the next. A
+browser must be started without its own sandbox (Playwright does that unless told otherwise). The gate's
+`npm run lint` is not closed off yet.
+
+This needs Linux with `unshare`, `setpriv` and seccomp on x86-64 or ARM64. Where it can't be set up,
+nothing is run and the work stops for you. `OPEN_TESTS=true` in `config.env` runs it there anyway, without
+protection, and the report says so.
 
 When the gate refuses work because no test file changed, the change is too large
 (lines or binary files) or lint failed, it goes back to the Builder with the reason,
