@@ -131,6 +131,11 @@ def main() -> int:
 
     prior_feedback = get_sent_back_feedback(issue) or (get_prior_feedback(issue) if retry > 0 else "")
 
+    # A person's words don't tell: they can answer a stop from before the Builder ever ran.
+    ran = ("build_complete", "build_infra_failure", "build_push_failed")
+    again = retry > 0 or any(e.get("event") in ran for e in lib.issue_events(issue))
+    model = config.get("RETRY_MODEL", "") if again else ""  # "" is CLAUDE_MODEL
+
     session = ""
     # Retries continue on the existing branch so commits accumulate across
     # attempts (needed for gate.py's oscillation check). It is only made from
@@ -197,7 +202,7 @@ def main() -> int:
     # Set for the whole agent: a "SCREENSHOTS=... npm run" command is not one the Builder may run.
     env = {**os.environ, "SCREENSHOTS": pictures} if pictures else None
     try:
-        claude_result = lib.run_claude(prompt, config.get("BUILDER_TOOLS", DEFAULT_TOOLS), "build", issue, session, env=env)
+        claude_result = lib.run_claude(prompt, config.get("BUILDER_TOOLS", DEFAULT_TOOLS), "build", issue, session, env=env, model=model)
     finally:
         if pictures:
             shutil.rmtree(pictures, ignore_errors=True)

@@ -162,7 +162,7 @@ def usage_limited(result) -> bool:
     return result.returncode != 0 and bool(_USAGE_LIMIT_RE.search((result.stdout or "") + (result.stderr or "")))
 
 
-def _log_claude_call(result, stage: str, issue: str) -> None:
+def _log_claude_call(result, stage: str, issue: str, asked: str = "") -> None:
     """Log what the call cost, then leave only the agent's own text in result.stdout."""
     try:
         data = json.loads(result.stdout or "")
@@ -173,7 +173,8 @@ def _log_claude_call(result, stage: str, issue: str) -> None:
     usage = data.get("usage") or {}
     log_event("claude_call", issue, {
         "stage": stage,
-        "model": ",".join(data.get("modelUsage") or {}),
+        "model": ",".join(data.get("modelUsage") or {}),  # can name small helper models too
+        "asked": asked,  # the --model it was started with
         "session_id": data.get("session_id", ""),
         "cost_usd": data.get("total_cost_usd", 0),
         "turns": data.get("num_turns", 0),
@@ -220,11 +221,11 @@ def run_claude(prompt: str, tools: str, stage: str, issue: str = "-", resume: st
     if resume and result.returncode != 0 and "No conversation found" in (result.stdout or "") + (result.stderr or ""):
         # Claude Code deletes old sessions, and they only exist on the machine that ran them.
         result = run(cmd, until_halted=True, env=env)
-    return account_call(result, stage, issue)
+    return account_call(result, stage, issue, model or "")
 
 
-def account_call(result, stage: str, issue: str) -> subprocess.CompletedProcess:
-    _log_claude_call(result, stage, issue)
+def account_call(result, stage: str, issue: str, asked: str = "") -> subprocess.CompletedProcess:
+    _log_claude_call(result, stage, issue, asked)
     bump_counter("daily_claude_calls")
     if usage_limited(result):
         state = _read_state()

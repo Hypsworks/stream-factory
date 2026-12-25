@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import http.client
+import itertools
 import json
 import os
 import re
@@ -291,8 +292,13 @@ def report(issue, base: str, branch: str, checked: bool, doubts: dict[str, float
         added, removed, name = row.split("\t")
         lines.append(f"- `{name}` (+{added} −{removed})")
     models = ", ".join(sorted({e["model"] for e in calls if e.get("model")})) or "model not recorded"
-    builds = sum(e.get("stage") == "build" for e in calls)
-    lines += ["", f"Built in {builds} {'try' if builds == 1 else 'tries'} with {models}, about "
+    tries = [e for e in calls if e.get("stage") == "build"]
+    builds, how = len(tries), f" with {models}"
+    if len({e.get("asked", "") for e in tries}) > 1:  # not "model": helper models would make tries differ
+        runs = [(name, len(list(same))) for name, same in
+                itertools.groupby(e.get("asked") or e.get("model") or "model not recorded" for e in tries)]
+        how = " (" + ", then ".join(name + {1: "", 2: " twice"}.get(n, f" {n} times") for name, n in runs) + ")"
+    lines += ["", f"Built in {builds} {'try' if builds == 1 else 'tries'}{how}, about "
               f"${sum(e.get('cost_usd', 0) for e in calls):.2f} at API prices."]
     return "\n".join(lines)
 
