@@ -8,9 +8,11 @@ Usage: page.py [port]"""
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import Counter, defaultdict
@@ -321,6 +323,109 @@ def button(action: str, label: str, state: str, inside: str = "", extra: str = "
             f"{extra}{inside}<button>{label}</button></form>")
 
 
+# --- undoing a merged change ---
+
+CHANGED = "The issue changed since you opened the page, so nothing was done. Open it again."
+DATABASE = re.compile(r"(^|/)(migrations?|db|database|prisma|drizzle)/|\.(sql|prisma)$|schema", re.IGNORECASE)
+
+
+def pulls_from(target: dict, branch: str, state: str) -> list[dict]:
+    """Pull requests from this branch of the repo itself. A fork can name its branch anything, so those are
+    never the factory's. The limit is high so that many of them can't push the real one off the list."""
+    listed = json.loads(gh(target, "pr", "list", "--head", branch, "--state", state, "--limit", "1000",
+                           "--json", "number,url,state,isCrossRepository"))
+    return [pull for pull in listed if not pull["isCrossRepository"]]
+
+
+def merged_pull(target: dict, number: str) -> int:
+    """The newest merged pull request of this issue, or 0."""
+    return max((pull["number"] for pull in pulls_from(target, f"auto/issue-{number}", "merged")), default=0)
+
+
+def undo_of(target: dict, pull: int) -> str:
+    """Where the pull request that undoes this one is, or "". One closed without merging doesn't count."""
+    return next((other["url"] for other in pulls_from(target, f"undo/pr-{pull}", "all") if other["state"] != "CLOSED"), "")
+
+
+def git(target: dict, folder: str | Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    # No hooks: they belong to the folder the factory builds in.
+    command = ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "core.quotePath=false", *args]
+    try:
+        done = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", timeout=60, cwd=folder, env=target["env"])
+    except subprocess.TimeoutExpired:
+        raise Refused("Git took too long. Look at the issue before trying again: it may have worked.") from None
+    if check and done.returncode != 0:
+        raise Refused(f"Git said no: {done.stderr.strip()[:500]}")
+    return done
+
+
+def merged_commits(target: dict, folder: str, number: int, oid: str) -> list[str]:
+    """What to give `git revert` to take out exactly this pull request, which ended up in main as `oid`.
+    Refused when that is not certain: a part of it left behind would go unnoticed."""
+    git(target, folder, "fetch", "origin", f"refs/pull/{number}/head")  # GitHub keeps it when the branch is gone
+    head = git(target, folder, "rev-parse", "FETCH_HEAD").stdout.strip()
+    parents = git(target, folder, "rev-list", "--parents", "-n1", oid).stdout.split()[1:]
+    if parents[1:] == [head]:
+        return ["-m1", oid]  # a merge commit: compared with main as it was before
+    # Rebasing leaves out merges, such as those of "Update branch", and keeps the time each commit was
+    # written. A squash is one new commit with a time of its own.
+    written = git(target, folder, "log", "--no-merges", "--format=%at", head, f"^{oid}").stdout.split()
+    landed = git(target, folder, "log", "--first-parent", f"-n{len(written)}", "--format=%at", oid).stdout.split()
+    if len(parents) == 1 and written:
+        if sorted(written) == sorted(landed):
+            return [f"{oid}~{len(written)}..{oid}"]
+        if not set(written) & set(landed):
+            return [oid]
+    raise Refused("Nothing was pushed. It is not certain which commits in main belong to this change, so it has to be undone by hand.")
+
+
+def prepare_undo(target: dict, number: str, issue_url: str, pull_number: int) -> None:
+    """Open a pull request that takes this one back out of the newest main. It never merges."""
+    if undo_of(target, pull_number):
+        return  # the issue's page links to it
+    pull = json.loads(gh(target, "pr", "view", str(pull_number), "--json", "url,title,mergeCommit"))
+    branch, clone = f"undo/pr-{pull_number}", target["cwd"]
+    git(target, clone, "fetch", "--no-write-fetch-head", "origin", "main")  # a review reads its own FETCH_HEAD there
+    with tempfile.TemporaryDirectory(prefix="factory-undo-") as temporary:
+        copy = str(Path(temporary) / "copy")
+        git(target, clone, "worktree", "add", "--detach", copy, "origin/main")
+        try:
+            newest = git(target, copy, "rev-parse", "HEAD").stdout.strip()  # a job can fetch a newer main meanwhile
+            done = git(target, copy, "revert", "--no-edit", *merged_commits(target, copy, pull_number, pull["mergeCommit"]["oid"]), check=False)
+            if done.returncode != 0:
+                clashing = git(target, copy, "diff", "--name-only", "--diff-filter=U").stdout.split("\n")
+                if any(clashing):
+                    raise Refused(f"Later work touched the same lines, so nothing was pushed. These files clash: {', '.join(filter(None, clashing))}")
+                raise Refused(f"Nothing was pushed. Git could not undo it, perhaps main no longer has the change: {(done.stderr or done.stdout).strip()[:500]}")
+            files = git(target, copy, "diff", "--name-only", newest, "HEAD").stdout.splitlines()
+            if not files:
+                raise Refused("Main no longer has this change, so there is nothing to undo.")
+            # A closed, unmerged try may have left the branch behind.
+            git(target, copy, "push", "--force", "origin", f"HEAD:refs/heads/{branch}")
+        finally:
+            git(target, clone, "worktree", "remove", "--force", copy, check=False)
+    database = [f"- `{name}`" for name in files if DATABASE.search(name)]
+    body = "\n".join([
+        f"This takes one change back out of `main`: {pull['url']}", f"It was made for this issue: {issue_url}", "",
+        "An undo does not bring back data, and does not undo database changes, uploads or settings made outside the project.", "",
+        *(["These changed files look like database changes. Check them before merging:", *database] if database
+          else ["No changed file looks like a database change, going by the names."]),
+        "", "Nothing changes until a person merges this."])
+    gh(target, "pr", "create", "--head", branch, "--base", "main", f"--title=Undo: {pull['title']}", "--body-file", "-", said=body)
+
+
+def undo_part(target: dict, issue: dict, number: str) -> str:
+    pull = merged_pull(target, number)
+    if not pull:
+        return ""
+    there = undo_of(target, pull)
+    if there:
+        return f"<p>{link('The pull request that undoes this change', there)}</p>"
+    tick = ('<label class="tick"><input type="checkbox" name="sure" value="yes" required> '
+            "Prepare a pull request that takes this change back out. Data and database changes stay.</label>")
+    return button("undo", "Undo this change", f"{issue['state']} {state_of(issue)}", tick, f'<input type="hidden" name="pull" value="{pull}">')
+
+
 def issue_page(repo: str, number: str, target: dict) -> str:
     issue = json.loads(gh(target, "issue", "view", number, "--json", "number,title,body,state,labels,url,comments"))
     state, closed = state_of(issue), issue["state"] != "OPEN"
@@ -351,15 +456,22 @@ def issue_page(repo: str, number: str, target: dict) -> str:
     return html(f"{repo} {number}", f"""<p><a href="/">Back to the overview</a></p>
 <h1>{escape(issue["title"])}</h1>
 <p>{escape(repo)}, {link(f"issue {number} on GitHub", issue["url"])}. <b>{"Closed" if closed else names.get(state, "Not sorted yet")}</b></p>
-{"".join(forms[action]() for action in can)}
+{"".join(forms[action]() for action in can)}{undo_part(target, issue, number)}
 {review}<h2>The request</h2><pre>{escape(issue["body"] or "No text.")}</pre><h2>Comments, newest first</h2>{talk or "<p>None.</p>"}""")
 
 
 def act(target: dict, number: str, form: dict[str, str]) -> None:
-    issue = json.loads(gh(target, "issue", "view", number, "--json", "state,labels"))
+    issue = json.loads(gh(target, "issue", "view", number, "--json", "state,labels,url"))
     state, action, text = state_of(issue), form.get("action", ""), form.get("text", "").strip()
+    if action == "undo":  # the issue is usually closed by now
+        pull = merged_pull(target, number)
+        if form.get("seen") != f"{issue['state']} {state}" or form.get("pull") != str(pull) or not pull:
+            raise Refused(CHANGED)
+        if form.get("sure") != "yes":
+            raise Refused("Tick the box first.")
+        return prepare_undo(target, number, issue["url"], pull)
     if issue["state"] != "OPEN" or state != form.get("seen") or action not in ACTIONS.get(state, ()):
-        raise Refused("The issue changed since you opened the page, so nothing was done. Open it again.")
+        raise Refused(CHANGED)
 
     def move(new: str) -> None:
         old = [f"--remove-label={label['name']}" for label in issue["labels"] if label["name"].startswith("state:")]

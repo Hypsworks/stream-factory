@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -152,6 +154,8 @@ class ActionTest(unittest.TestCase):
             return json.dumps(self.issue if args[0] == "issue" else self.pull)
         if args[1] == "diff":
             return "+<script>"
+        if args[1] == "list":
+            return "[]"  # nothing merged
         self.done.append((*args, said))
         return "https://github.com/me/site/issues/21\n"
 
@@ -243,6 +247,207 @@ class ActionTest(unittest.TestCase):
         self.assertEqual(post("/issue/site/7", hold, "factory.example", "https://factory.example"), (303, "/issue/site/7"))
         self.assertEqual(post("/new", "repo=site&title=--web&text=One%0D%0ATwo"), (303, "/issue/site/21"))
         self.assertEqual(self.done[1], ("issue", "create", "--title=--web", "--body-file", "-", "One\nTwo"))
+
+
+class UndoTest(unittest.TestCase):
+    """The undo button, with real git and a stand-in for GitHub."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.origin, self.clone = Path(folder.name) / "origin.git", Path(folder.name) / "clone"
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@example.com", "GIT_CONFIG_GLOBAL": os.devnull, "HARNESS_REPO_CONFIG": "/x/site.env"}
+        self.env = env
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True, env=env)
+        subprocess.run(["git", "clone", "-q", str(self.origin), str(self.clone)], check=True, env=env, capture_output=True)
+        self.git("checkout", "-q", "-b", "main")
+        self.commit({"page.txt": "old\n"})
+        self.git("push", "-q", "origin", "main")
+        self.target = {"cwd": self.clone, "env": env}
+        self.issue = {**issue(7, "x"), "state": "CLOSED", "labels": [], "comments": []}
+        self.undos, self.merges, self.bodies = [], [self.listed(8, "MERGED")], []
+        patcher = mock.patch.object(page, "gh", self.gh)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def git(self, *args) -> str:
+        return subprocess.run(["git", *args], cwd=self.clone, env=self.env, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, files: dict[str, str]) -> str:
+        for name, text in files.items():
+            (self.clone / name).parent.mkdir(exist_ok=True)
+            (self.clone / name).write_text(text, encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "work")
+        return self.git("rev-parse", "HEAD")
+
+    def merged(self, how: str, updated: bool = False) -> None:
+        """Two commits, merged like GitHub does. Updated: with the newest main merged into the branch in between."""
+        self.git("checkout", "-q", "-b", "auto/issue-7")
+        self.env["GIT_AUTHOR_DATE"] = "2026-12-01T10:00:00Z"
+        self.commit({"page.txt": "new\n"})
+        if updated:
+            self.git("checkout", "-q", "main")
+            self.env["GIT_AUTHOR_DATE"] = "2026-12-02T10:00:00Z"
+            self.commit({"later.txt": "first\n"})
+            self.git("checkout", "-q", "auto/issue-7")
+            self.env["GIT_AUTHOR_DATE"] = "2026-12-03T10:00:00Z"
+            self.git("merge", "-q", "--no-edit", "main")
+        self.env["GIT_AUTHOR_DATE"] = "2026-12-04T10:00:00Z"
+        self.commit({"migrations/1.sql": "create\n"})
+        del self.env["GIT_AUTHOR_DATE"]
+        self.git("push", "-q", "origin", "HEAD:refs/pull/8/head")
+        self.git("checkout", "-q", "main")
+        self.env["GIT_COMMITTER_NAME"] = "GitHub"  # so a rebased commit is never the same one
+        if how == "by hand":
+            self.git("merge", "-q", "--ff-only", "auto/issue-7")
+        elif how == "part of it":  # the rest was in main already
+            self.git("cherry-pick", "auto/issue-7")
+        elif how == "squash":
+            self.git("merge", "-q", "--squash", "auto/issue-7")
+            self.git("commit", "-q", "-m", "squashed")
+        elif how == "merge":
+            self.git("merge", "-q", "--no-ff", "--no-edit", "auto/issue-7")
+        else:
+            self.git("cherry-pick", *self.git("rev-list", "--reverse", "--no-merges", "main..auto/issue-7").split())
+        self.pull = {"url": "https://github.com/me/site/pull/8", "title": "Change it",
+                     "mergeCommit": {"oid": self.git("rev-parse", "HEAD")}}
+        self.git("push", "-q", "origin", "main")
+
+    def gh(self, target, *args, said=""):
+        if args[:2] == ("issue", "view"):
+            return json.dumps(self.issue)
+        if args[:2] == ("pr", "view"):
+            return json.dumps(self.pull)
+        if args[:2] == ("pr", "list"):
+            # Like the real one: by branch name only, newest first, 30 unless asked for more, only the fields asked for.
+            option = dict(zip(args[2::2], args[3::2]))
+            found = {"undo/pr-8": self.undos, "auto/issue-7": self.merges}[option["--head"]]
+            return json.dumps([{key: pull[key] for key in option["--json"].split(",")} for pull in found[:int(option.get("--limit", 30))]])
+        self.assertEqual(args[:6], ("pr", "create", "--head", "undo/pr-8", "--base", "main"))
+        self.bodies.append(said)
+        self.undos.insert(0, self.listed(9, "OPEN"))
+        return ""
+
+    def listed(self, number: int, state: str, fork: bool = False) -> dict:
+        return {"number": number, "url": f"https://github.com/me/site/pull/{number}", "state": state, "isCrossRepository": fork}
+
+    def press(self, **form):
+        page.act(self.target, "7", {"action": "undo", "seen": "CLOSED ", "pull": "8", "sure": "yes", **form})
+
+    def there(self, *args) -> str:
+        return subprocess.run(["git", *args], cwd=self.origin, env=self.env, capture_output=True, text=True).stdout
+
+    def check_undone(self, how: str, updated: bool = False):
+        self.merged(how, updated)
+        self.commit({"later.txt": "kept\n"})
+        self.git("push", "-q", "origin", "main")
+        self.git("checkout", "-q", "-b", "auto/issue-9")  # a job at work, with a file not yet committed
+        (self.clone / "half.txt").write_text("x", encoding="utf-8")
+        before = (self.there("rev-parse", "main"), self.git("rev-parse", "HEAD"), self.git("status", "--porcelain"))
+        self.press()
+        self.assertEqual((self.there("rev-parse", "main"), self.git("rev-parse", "HEAD"), self.git("status", "--porcelain")), before)
+        self.assertEqual(self.there("ls-tree", "-r", "--name-only", "undo/pr-8").split(), ["later.txt", "page.txt"])
+        self.assertEqual(self.there("show", "undo/pr-8:page.txt"), "old\n")
+        self.assertEqual(self.git("worktree", "list").count("\n"), 0)
+
+    def test_a_squash_is_undone(self):
+        self.check_undone("squash")
+        for words in ("/pull/8", "/issues/7", "does not bring back data", "database changes, uploads or settings", "`migrations/1.sql`"):
+            self.assertIn(words, self.bodies[0])
+        self.assertNotIn("`page.txt`", self.bodies[0])
+
+    def test_a_merge_commit_is_undone(self):
+        self.check_undone("merge")
+
+    def test_every_commit_of_a_rebase_is_undone(self):
+        self.check_undone("rebase")
+
+    def test_every_commit_of_a_rebase_is_undone_when_main_was_merged_into_the_branch(self):
+        self.check_undone("rebase", updated=True)
+
+    def test_a_squash_is_undone_when_main_was_merged_into_the_branch(self):
+        self.check_undone("squash", updated=True)
+
+    def test_a_merge_commit_is_undone_when_main_was_merged_into_the_branch(self):
+        self.check_undone("merge", updated=True)
+
+    def check_refused_as_uncertain(self, how: str):
+        self.merged(how)
+        with self.assertRaisesRegex(page.Refused, "not certain which commits"):
+            self.press()
+        self.assertEqual((self.there("branch", "--list", "undo/*"), self.bodies), ("", []))
+        self.assertEqual(self.git("worktree", "list").count("\n"), 0)
+
+    def test_refused_when_only_some_commits_are_found_in_main(self):
+        self.check_refused_as_uncertain("part of it")
+
+    def test_refused_when_the_branch_was_put_on_main_by_hand(self):
+        self.check_refused_as_uncertain("by hand")
+
+    def test_a_clash_pushes_nothing_and_names_the_files(self):
+        self.merged("squash")
+        self.commit({"page.txt": "newer\n"})
+        self.git("push", "-q", "origin", "main")
+        with self.assertRaisesRegex(page.Refused, "These files clash: page.txt$"):
+            self.press()
+        self.assertEqual((self.there("branch", "--list", "undo/*"), self.bodies), ("", []))
+        self.assertEqual(self.git("worktree", "list").count("\n"), 0)
+
+    def test_pressing_twice_makes_one_and_the_page_links_to_it(self):
+        self.merged("squash")
+        shown = page.issue_page("site", "7", self.target)
+        self.assertIn("Undo this change</button>", shown)
+        self.assertIn('name="sure" value="yes" required', shown)
+        self.press()
+        self.press()
+        self.assertEqual(len(self.bodies), 1)
+        shown = page.issue_page("site", "7", self.target)
+        self.assertIn('href="https://github.com/me/site/pull/9"', shown)
+        self.assertNotIn("Undo this change</button>", shown)
+
+    def test_a_fork_with_the_name_of_the_undo_branch_is_not_the_undo(self):
+        self.merged("squash")
+        self.undos = [self.listed(66, "OPEN", fork=True), self.listed(65, "MERGED", fork=True)]
+        shown = page.issue_page("site", "7", self.target)
+        self.assertIn("Undo this change</button>", shown)
+        self.assertNotIn("/pull/66", shown)
+        self.press()
+        self.assertEqual(len(self.bodies), 1)
+        self.undos = [*(self.listed(100 + n, "OPEN", fork=True) for n in range(40)), *self.undos]
+        self.assertIn('href="https://github.com/me/site/pull/9"', page.issue_page("site", "7", self.target))
+        self.press()
+        self.assertEqual(len(self.bodies), 1)
+
+    def test_a_merged_fork_with_the_name_of_the_issues_branch_is_not_its_change(self):
+        self.merged("squash")
+        self.merges.insert(0, self.listed(66, "MERGED", fork=True))
+        self.assertIn('name="pull" value="8"', page.issue_page("site", "7", self.target))
+        with self.assertRaises(page.Refused):
+            self.press(pull="66")
+        self.press()
+        self.assertIn("/pull/8", self.bodies[0])
+        self.merges.pop()
+        self.undos = []
+        self.assertNotIn("Undo this change", page.issue_page("site", "7", self.target))
+
+    def test_an_undo_closed_without_merging_can_be_made_again(self):
+        self.merged("squash")
+        self.press()
+        self.undos = [self.listed(9, "CLOSED")]
+        self.commit({"later.txt": "kept\n"})
+        self.git("push", "-q", "origin", "main")
+        self.press()
+        self.assertEqual(len(self.bodies), 2)
+        self.assertEqual(self.there("ls-tree", "-r", "--name-only", "undo/pr-8").split(), ["later.txt", "page.txt"])
+
+    def test_refused_without_the_tick_or_after_a_change(self):
+        self.merged("squash")
+        for form in ({"sure": ""}, {"seen": "OPEN "}, {"seen": "CLOSED ready"}, {"pull": "6"}):
+            with self.assertRaises(page.Refused, msg=form):
+                self.press(**form)
+        self.assertEqual((self.there("branch", "--list", "undo/*"), self.bodies), ("", []))
 
 
 if __name__ == "__main__":
