@@ -181,12 +181,27 @@ def _log_claude_call(result, stage: str, issue: str) -> None:
 # connectors (Gmail, Drive...) and any .mcp.json in the target repo.
 ISOLATION_FLAGS = ["--setting-sources", "project", "--strict-mcp-config"]
 
+# One entry of a tools list; its rule in parentheses can hold spaces and commas.
+_TOOL_RE = re.compile(r"(?:[^\s,()]|\((?:[^()]|\([^()]*\))*\))+")
+_EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+
+
+def tool_flags(tools: str) -> list[str]:
+    """The tool options for claude. A file tool without a path only works inside the folder
+    the agent runs in, and never in .harness/ there. Claude Code checks only Edit(path) rules,
+    which cover every tool that changes files."""
+    entries = _TOOL_RE.findall(tools)
+    if not any(entry.split("(")[0] in _EDIT_TOOLS for entry in entries):
+        return ["--allowedTools", tools]
+    limited = dict.fromkeys("Edit(./**)" if entry in _EDIT_TOOLS else entry for entry in entries)
+    return ["--allowedTools", ",".join(limited), "--disallowedTools", "Edit(./.harness/**)"]
+
 
 def run_claude(prompt: str, tools: str, stage: str, issue: str = "-", resume: str = "",
                env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     if is_halted():
         return subprocess.CompletedProcess(["claude"], 1, "", "stopped by halt.lock")
-    cmd = ["claude", "-p", prompt, "--allowedTools", tools, "--output-format", "json", *ISOLATION_FLAGS]
+    cmd = ["claude", "-p", prompt, *tool_flags(tools), "--output-format", "json", *ISOLATION_FLAGS]
     if not tools:  # --allowedTools only skips asking, and reading its own folder never asks
         cmd += ["--tools", ""]
     model = load_config(CONFIG_FILE).get("CLAUDE_MODEL") if CONFIG_FILE.exists() else ""

@@ -47,6 +47,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+import build  # noqa: E402
 import lib  # noqa: E402
 
 
@@ -474,6 +475,42 @@ class RunClaudeTest(unittest.TestCase):
     def test_calls_that_name_tools_are_not_limited_further(self):
         _, cmds = self.call((0, self.reply("ok"), ""), stage="build")
         self.assertNotIn("--tools", cmds[0])
+
+    def limits(self, tools, **kwargs):
+        """The allowed and refused tools on the command line that is built."""
+        _, cmds = self.call((0, self.reply("ok"), ""), tools=tools, stage="build", **kwargs)
+        cmd = cmds[0]
+        refused = cmd[cmd.index("--disallowedTools") + 1] if "--disallowedTools" in cmd else None
+        return cmd[cmd.index("--allowedTools") + 1], refused
+
+    def test_default_tools_change_files_only_in_the_project(self):
+        allowed, refused = self.limits(build.DEFAULT_TOOLS)
+        entries = allowed.split(",")
+        self.assertEqual(entries.count("Edit(./**)"), 1)
+        self.assertNotIn("Write", entries)
+        self.assertNotIn("Edit", entries)
+        self.assertEqual(refused, "Edit(./.harness/**)")
+        for kept in ("Read", "Grep", "Glob", "Bash(git add:*)", "Bash(python -m unittest:*)"):
+            self.assertIn(kept, entries)
+
+    def test_plain_write_and_edit_from_a_settings_file_are_limited(self):
+        for tools in ("Read,Write,Edit,Bash(make a,b:*)", "Read Write Edit Bash(make a,b:*)",
+                      "Read, Edit, NotebookEdit, Bash(make a,b:*)"):
+            self.assertEqual(self.limits(tools), ("Read,Edit(./**),Bash(make a,b:*)", "Edit(./.harness/**)"), tools)
+
+    def test_an_entry_with_a_path_stays_as_it_is(self):
+        self.assertEqual(self.limits("Read,Edit(src/**),Write(docs/**)"),
+                         ("Read,Edit(src/**),Write(docs/**)", "Edit(./.harness/**)"))
+
+    def test_a_resumed_session_gets_the_same_limits(self):
+        self.assertEqual(self.limits("Read,Write", resume="old"), ("Read,Edit(./**)", "Edit(./.harness/**)"))
+        _, cmds = self.call((1, "", "No conversation found"), (0, self.reply("ok"), ""),
+                            tools="Read,Write", stage="build", resume="old")
+        self.assertEqual(cmds[0][:-2], cmds[1])
+        self.assertIn("Edit(./**)", cmds[1][cmds[1].index("--allowedTools") + 1])
+
+    def test_an_agent_without_tools_gets_none(self):
+        self.assertEqual(self.limits(""), ("", None))
 
     def test_uses_the_model_from_the_settings(self):
         _, cmds = self.call((0, self.reply("ok"), ""), stage="build")
