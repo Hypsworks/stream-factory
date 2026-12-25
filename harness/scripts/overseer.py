@@ -31,10 +31,14 @@ def check_reject_rate(config: dict) -> tuple[bool, str]:
     window = lib.cfg_int(config, "REJECT_RATE_WINDOW")
     if window <= 0:  # off, like the intervals
         return True, ""
-    recent = [
-        e for e in _tail_log(500)
-        if e.get("event") in ("verify_approve", "verify_awaiting_merge") or "verify_reject" in e.get("event", "")
-    ][-window:]
+    recent = []
+    for e in _tail_log(500):
+        event = e.get("event", "")
+        if event == "halt" and "reject rate" in e.get("reason", ""):
+            recent = []  # a person turned it on again since: the same verdicts must not stop it twice
+        elif event in ("verify_approve", "verify_awaiting_merge") or "verify_reject" in event:
+            recent.append(e)
+    recent = recent[-window:]
     total = len(recent)
     rejects = sum(1 for e in recent if "verify_reject" in e.get("event", ""))
     if total >= window:
