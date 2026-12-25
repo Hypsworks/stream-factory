@@ -102,13 +102,11 @@ def run_repo_check(changed: list[str]) -> tuple[int, str, dict[str, bytes]]:
         return 0, "", {}
     result, pictures = tryit.project_run(["npm", "run", "--silent", "check", "--", *changed], shots=SCREENSHOT_DIR)
     # Into this copy, for the reviewer. Never through a link the branch brought along.
-    folder = Path(SCREENSHOT_DIR)
-    if folder.is_symlink():
-        folder.unlink()
-    folder.mkdir(exist_ok=True)
+    folder = tryit.fresh_folder(Path(SCREENSHOT_DIR))
     for name, data in pictures.items():
-        (folder / name).unlink(missing_ok=True)  # a link is replaced, not written through
-        (folder / name).write_bytes(data)
+        if not (folder / name).is_dir():
+            (folder / name).unlink(missing_ok=True)  # a link is replaced, not written through
+            (folder / name).write_bytes(data)
     return result.returncode, result.stdout + result.stderr, pictures
 
 
@@ -417,6 +415,19 @@ def ask_reviewer(issue, branch: str, base: str, issue_text: str, test_output: st
 
 
 @contextlib.contextmanager
+def without_hooks():
+    """No git command in here runs hooks: with a core.hooksPath inside the project (husky), they are the change's own."""
+    before, n = dict(os.environ), int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    os.environ.update({"GIT_CONFIG_COUNT": str(n + 2), f"GIT_CONFIG_KEY_{n}": "core.hooksPath", f"GIT_CONFIG_VALUE_{n}": os.devnull,
+                       f"GIT_CONFIG_KEY_{n + 1}": "core.fsmonitor", f"GIT_CONFIG_VALUE_{n + 1}": "false"})
+    try:
+        yield
+    finally:
+        os.environ.clear()
+        os.environ.update(before)
+
+
+@contextlib.contextmanager
 def review_lock(branch: str):
     """Held while a review of this branch runs. Yields True when no other one does.
     The system releases it when the process ends, however it ends."""
@@ -454,7 +465,7 @@ def remove_leftovers(branch: str) -> None:
 
 
 def main() -> int:
-    with review_lock(sys.argv[2]) as alone:
+    with without_hooks(), review_lock(sys.argv[2]) as alone:
         return review(alone)
 
 

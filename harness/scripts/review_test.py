@@ -114,7 +114,7 @@ def choose(found: list[dict], limit: int, corrections: dict) -> tuple[list[dict]
 def review(case: dict, template: str, model: str) -> str:
     """What the Verifier says about this version now: "approve", "reject", or why there is no verdict."""
     branch, repo = f"auto/issue-{case['issue']}", os.getcwd()
-    with tempfile.TemporaryDirectory(prefix="factory-review-test-") as copy:
+    with verify.without_hooks(), tempfile.TemporaryDirectory(prefix="factory-review-test-") as copy:
         os.chdir(copy)
         try:
             # Only the history up to this version: nothing later can be read from the copy.

@@ -179,10 +179,12 @@ class ProjectRunTest(unittest.TestCase):
 
     def test_pictures_come_back_but_never_through_a_link(self):
         Path("shots").symlink_to(self.tmp)  # as a branch could commit it
-        _, _, pictures = self.run_code(
-            "import os\nf = os.environ['SCREENSHOTS']\nopen(f + '/a.png', 'w').write('seen')\n"
-            f"os.symlink({str(self.tmp / 'secret')!r}, f + '/b.png')", shots="shots")
-        self.assertEqual(pictures, {"a.png": b"seen"})
+        Path("file").write_text("x", encoding="utf-8")  # this too
+        for shots in ("shots", "file"):
+            _, _, pictures = self.run_code(
+                "import os\nf = os.environ['SCREENSHOTS']\nopen(f + '/a.png', 'w').write('seen')\n"
+                f"os.symlink({str(self.tmp / 'secret')!r}, f + '/b.png')", shots=shots)
+            self.assertEqual(pictures, {"a.png": b"seen"})
         self.assertFalse((self.tmp / "a.png").exists())
 
     def test_an_ordinary_user_with_an_empty_home_that_can_be_written(self):
@@ -260,8 +262,18 @@ class ProjectRunTest(unittest.TestCase):
             self.assertFalse(Path("ran").exists())
             (self.tmp / "config.env").write_text("OPEN_TESTS=true\n", encoding="utf-8")
             self.assertEqual(tryit.project_run(["python3", "-c", "open('ran', 'w')"])[0].returncode, 0)
-        self.assertTrue(Path("ran").exists())
-        self.assertTrue(tryit.ran_open)
+        self.assertTrue(Path("ran").exists() and tryit.ran_open)
+
+    def test_a_change_that_breaks_the_preparation_never_runs_openly(self):
+        self.run_code("")  # skips where the protection can't be set up
+        (self.tmp / "config.env").write_text("OPEN_TESTS=true\n", encoding="utf-8")
+        Path(".gitattributes").write_text("a working-tree-encoding=no-such-one\n", encoding="utf-8")
+        Path("a").write_text("x", encoding="utf-8")
+        subprocess.run("git init -q && git add .gitattributes && git update-index --add --cacheinfo"
+                       " 100644,$(git hash-object -w --no-filters a),a", shell=True, check=True)
+        code, out, _ = self.run_code(f"open({str(self.tmp / 'ran')!r}, 'w')")
+        self.assertEqual((code, tryit.ran_open, (self.tmp / "ran").exists()), (1, False, False))
+        self.assertIn("could not be prepared for a closed-off run", out)
 
 
 class UnprotectedReviewTest(test_verify._MainPipelineTestBase):
@@ -269,6 +281,15 @@ class UnprotectedReviewTest(test_verify._MainPipelineTestBase):
     existing_pr_num = "5"
     retry_label = ""
     auto_merge = "false"
+
+    def test_a_hook_the_change_brings_along_never_runs(self):
+        ran = self.repo_dir / "hook-ran"
+        subprocess.run(f"git checkout -q {self.branch} && mkdir hooks && printf '#!/bin/sh\\ntouch {ran}\\n' >hooks/post-checkout"
+                       " && chmod +x hooks/post-checkout && git add hooks && git commit -q -m hook && git checkout -q main"
+                       " && git commit -q --allow-empty -m moved"  # so the review checks out in its copy, to combine the two
+                       " && git config core.hooksPath hooks", shell=True, check=True)  # a path in the project, as husky sets it
+        self.assertEqual(self._run_main(), 0)
+        self.assertFalse(ran.exists())
 
     def test_it_stops_for_a_person_and_the_report_says_when_it_ran_open(self):
         for opened in (False, True):
@@ -279,8 +300,7 @@ class UnprotectedReviewTest(test_verify._MainPipelineTestBase):
         with mock.patch.object(tryit, "project_run", side_effect=tryit.Unprotected("no namespaces")):
             self.assertEqual(self._run_main(), 1)
         said = self._gh_call("gh", "issue", "comment")[-1]
-        self.assertIn("OPEN_TESTS=true", said)
-        self.assertIn("no namespaces", said)
+        self.assertRegex(said, r"(?s)OPEN_TESTS=true.*no namespaces")
         self.assertEqual(self.claude_calls, 0)
         self.assertIsNotNone(self._gh_call("gh", "issue", "edit", self.issue, "--add-label", "state:needs-human"))
 
