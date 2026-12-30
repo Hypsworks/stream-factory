@@ -305,6 +305,13 @@ risk label from the Triager (see below). With the Triager on, a new issue needs 
   files, such as security headers or redirects, are not a reason to wait. With `AUTO_MERGE=true` everything
   that isn't low waits.
 
+If a project's code makes and changes its own database tables when it starts, nobody has to prepare
+anything. Put `MAKES_OWN_TABLES=true` in that project's `repos/<name>.env`. Then "database" alone is
+`risk:medium`: it starts like any other, and the comment names it, so look closely before merging.
+Everything else still holds a request. Don't set it for a project where a person runs the migrations
+(for example a `migrations/` folder). Only `true` counts, it does nothing with `AUTO_MERGE=true`, and
+it is not read from `config.env`.
+
 The Triager also holds an issue, whatever its risk, that leaves something open for you to
 decide: it doesn't say what the result should be, or it names several options without
 choosing one. It gets `state:needs-approval`, and the comment says which (and the risk, if

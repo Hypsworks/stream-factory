@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,13 +36,13 @@ UNCLEAR, CHOICE = "it is unclear what the result should be", "there is a choice 
 
 
 class TriageTest(unittest.TestCase):
-    def triage(self, issues, *replies, gh_code=0, edit_code=0, key="k", **config):
+    def triage(self, issues, *replies, gh_code=0, edit_code=0, key="k", load=None, **config):
         """Returns (exit code, labels set, logged events, requests sent to Jev)."""
         gh = lambda cmd: SimpleNamespace(returncode=gh_code if cmd[1] == "api" else edit_code, stdout=json.dumps(issues), stderr="")
         replies = [r if isinstance(r, Exception) else io.BytesIO(r.encode()) for r in replies]
         with mock.patch.object(lib, "run", side_effect=gh) as run, \
              mock.patch.object(lib, "run_claude") as claude, \
-             mock.patch.object(lib, "load_config", return_value={"TYPESAFE_API_KEY": key, **config} if key else {}), \
+             mock.patch.object(lib, "load_config", side_effect=load, return_value={"TYPESAFE_API_KEY": key, **config} if key else {}), \
              mock.patch.object(lib, "log_event") as log, \
              mock.patch.object(lib, "is_halted", return_value=False), \
              mock.patch.object(jev.urllib.request, "urlopen", side_effect=replies) as sent:
@@ -58,6 +59,45 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(self.triage([issue(1)], care, AUTO_MERGE="true")[1], [["1", *HIGH]])
         for wait in triage.WAIT:
             self.assertEqual(self.triage([issue(1)], answers(sign_in=0.9, **{wait: 0.9}))[1], [["1", *HIGH]])
+
+    def own_tables(self, line, reply, shared="", **config):
+        """Triage with real settings files: `line` in the project's own, `shared` in config.env."""
+        with tempfile.TemporaryDirectory() as folder:
+            own, common = Path(folder, "site.env"), Path(folder, "config.env")
+            own.write_text(line, encoding="utf-8")
+            common.write_text(shared, encoding="utf-8")
+            load = lib.load_config
+            read = lambda path, own_on_top=True: (
+                load(path, own_on_top) if Path(path) == own
+                else {"TYPESAFE_API_KEY": "k", **load(common, own_on_top), **config})
+            with mock.patch.object(lib, "REPO_CONFIG", str(own)):
+                return self.triage([issue(1)], reply, load=read)[1]
+
+    def test_project_that_makes_its_own_tables_starts_database_work(self):
+        for line in ("MAKES_OWN_TABLES=true", 'MAKES_OWN_TABLES="True"  # on start'):
+            with self.subTest(line=line):
+                self.assertEqual(self.own_tables(line, answers(database=0.9)), [["1", *MEDIUM]])
+                self.assertEqual(self.bodies, ["Started by itself. Look closely at this before merging: database."])
+
+    def test_only_an_explicit_true_in_the_projects_own_file_counts(self):
+        for line, shared in (("", ""), ("MAKES_OWN_TABLES=false", ""), ("MAKES_OWN_TABLES=yes", ""),
+                             ("MAKES_OWN_TABLES=1", ""), ("", "MAKES_OWN_TABLES=true")):
+            with self.subTest(line=line, shared=shared):
+                self.assertEqual(self.own_tables(line, answers(database=0.9), shared), [["1", *HIGH]])
+
+    def test_own_tables_do_not_lift_any_other_reason_to_wait(self):
+        line = "MAKES_OWN_TABLES=true"
+        for other in triage.WAIT - {"database"}:
+            with self.subTest(other=other):
+                self.assertEqual(self.own_tables(line, answers(database=0.9, **{other: 0.9})), [["1", *HIGH]])
+                self.assertIn("database", self.bodies[0])
+        for still_open in triage.OPEN:
+            with self.subTest(still_open=still_open):
+                self.assertEqual(self.own_tables(line, answers(database=0.9, **{still_open: 0.9})), [["1", *HELD_MEDIUM]])
+                self.assertIn("database", self.bodies[0])
+
+    def test_own_tables_change_nothing_when_nobody_looks_before_the_merge(self):
+        self.assertEqual(self.own_tables("MAKES_OWN_TABLES=true", answers(database=0.9), AUTO_MERGE="true"), [["1", *HIGH]])
 
     def test_only_work_outside_the_project_files_waits(self):
         code, edits, _, sent = self.triage([issue(1)], answers(work_outside_the_project=0.9))

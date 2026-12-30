@@ -59,6 +59,13 @@ def starts_by_itself(issue: dict) -> bool:
     return issue["author_association"] in TRUSTED and all(label["name"] != "type:auto-detected" for label in issue["labels"])
 
 
+def makes_own_tables() -> bool:
+    """The project's code creates and changes its tables itself, so nobody prepares them first.
+    Read from the project's own file only: in config.env it would count for every project."""
+    own = lib.load_config(lib.REPO_CONFIG, own_on_top=False) if lib.REPO_CONFIG else {}
+    return own.get("MAKES_OWN_TABLES", "").strip().lower() == "true"
+
+
 def ask(issue: dict, key: str) -> dict[str, float]:
     """How likely each yes is, from 0 to 1. Raises when there is no complete answer."""
     return jev.ask({"request": {"title": issue["title"], "body": issue["body"] or ""}}, RISKS | OPEN, key)
@@ -83,6 +90,7 @@ def main() -> int:
 
     config = lib.load_config(Path(__file__).parent.parent / "config.env")
     key = config.get("TYPESAFE_API_KEY", "")
+    wait = WAIT - {"database"} if makes_own_tables() else WAIT
     failed = False
     for issue in waiting:
         number = str(issue["number"])
@@ -96,7 +104,7 @@ def main() -> int:
         risks = [name for name in RISKS if not answers[name] < CLEAR_NO]
         missing = [text for name, text in MISSING.items() if answers[name] >= CLEAR_YES]
         reasons = ", ".join(risks).replace("_", " ")
-        hold = bool(risks) if lib.auto_merge(config) else not WAIT.isdisjoint(risks)
+        hold = bool(risks) if lib.auto_merge(config) else not wait.isdisjoint(risks)
         start = not hold and not missing and starts_by_itself(issue)
         label = f"risk:{'high' if hold else 'medium' if risks else 'low'},state:{'ready' if start else 'needs-approval'}"
         edited = lib.run(["gh", "issue", "edit", number, "--add-label", label, "--remove-label", "state:triage"])
