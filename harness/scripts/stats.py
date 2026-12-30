@@ -55,7 +55,7 @@ def measure(events: list[dict]) -> dict:
         safety += name == "verify_reject_gate"
         stopped = stopped or name in lessons.STOPPED
         done = done or name in lessons.DONE
-        if name in lessons.STOPPED | {"verify_awaiting_merge"}:
+        if name in lessons.STOPPED | {"verify_awaiting_merge", "build_needs_person"}:
             since = _seconds(event)
     costs = [e["cost_usd"] for e in events
              if e.get("event") == "claude_call" and e.get("stage") != "numbers" and "cost_usd" in e]
@@ -243,7 +243,10 @@ def main() -> int:
         return 0
     jobs = finished_jobs(by_repo := logs())
     repos = [line(repo or "this repo", [job for job in jobs if job["repo"] == repo]) for repo in by_repo]
-    print("\n".join([*repos, *totals(jobs)]))
+    # Counted from the whole log: such a job may not be finished, and it is no rejection.
+    needed = [f"- {repo or 'this repo'}: stopped {sum(e.get('event') == 'build_needs_person' for e in events)} times "
+              "because the Builder needed a person." for repo, events in by_repo.items()]
+    print("\n".join([*repos, *totals(jobs), *needed]))
     return 0
 
 

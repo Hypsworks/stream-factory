@@ -11,6 +11,8 @@ from pathlib import Path
 import lib
 
 FILE = "factory-plan.tmp.md"  # in the project folder: the Builder can't write anywhere else
+# The Builder's way to say it can't finish (#176). At the start of a line; markdown around it is fine.
+_NEEDS_RE = re.compile(r"^[ \t>*_#-]*NEEDS A PERSON\b[ \t*_]*:(.*(?:\n.*){0,5})", re.MULTILINE)
 
 
 def read(folder: Path) -> dict:
@@ -35,6 +37,7 @@ class Watch:
 
     def __init__(self, issue: str):
         self.issue, self.file, self.written = issue, None, False
+        self.needs = None  # what it said a person has to do, or None when it didn't say so
         try:
             _keep(issue, "")  # an earlier try's plan is not this one's
             root = lib.run(["git", "rev-parse", "--show-toplevel"]).stdout.strip()
@@ -52,6 +55,10 @@ class Watch:
     def _failed(self, event: str, detail: str = "") -> None:
         lib.log_event(event, self.issue, {"detail": detail[-2000:]})
         print(f"{event}: {detail}")
+
+    def _look(self, said: str) -> None:
+        if found := _NEEDS_RE.search(said):
+            self.needs = found[1].strip()[:1500]
 
     def __call__(self) -> None:
         if self.written or not self.file:
@@ -74,6 +81,11 @@ class Watch:
 
     def close(self) -> None:
         self()  # written in the last second
+        try:  # read again: it can find out after the plan was posted
+            if self.file and self.file.is_file():
+                self._look(self.file.read_text(encoding="utf-8", errors="replace"))
+        except OSError as error:
+            self._failed("build_plan_failed", repr(error))
         if not self.written:
             self._failed("build_plan_missing")
         if self.file:
