@@ -19,6 +19,7 @@ from pathlib import Path
 import gate
 import jev
 import lib
+import live
 import plan
 import tryit
 from build import get_sent_back_feedback, render
@@ -527,6 +528,7 @@ def review(alone: bool) -> int:
             unapproved = tryit.changed(issue, issue_text)
         if gate_passed and tests_passed and check_code == 0 and not unapproved:
             material, tried = tryit.run(issue, issue_text, config)
+            live.before_review(issue)
             verdict, doubts, about_tests = ask_reviewer(issue, branch, base, issue_text, test_output, material, pictures,
                                                         config, earlier_reasons(issue))
             # Last, because it breaks the files in this copy.

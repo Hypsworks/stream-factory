@@ -29,6 +29,7 @@ except ImportError:
 
 import lessons
 import lib
+import live
 import publish
 import stats
 import tryit
@@ -166,6 +167,9 @@ def one_round(config: dict, only: str = "") -> int:
         lib.halt_daemon("overseer.py crashed, so no limits were being checked")
     if lib.is_halted():
         return 0
+
+    if not only:
+        live.check()  # no Claude call, so no usage limit holds it up
 
     if lib.is_paused():
         print("paused: usage limit reached")

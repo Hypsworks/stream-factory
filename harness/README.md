@@ -268,6 +268,22 @@ this computer can. To reach it from elsewhere, put
 something with a login in front, such as Cloudflare Access, and set `PAGE_HOST` in
 `config.env` to the name it gets.
 
+## Is the live site still right?
+Add the addresses and the answer you expect to a project's `repos/<name>.env`; without it nothing changes:
+```bash
+LIVE_URLS="https://hypsworks.com/=200 https://hypsworks.com/old=303"   # https only, separated by spaces
+```
+After a pull request from `auto/issue-<number>` of that project is merged, by you or by itself, the factory waits until
+the checks on the merged commit are done (at most 15 minutes after the merge, and at least 2), then opens each address.
+It doesn't follow redirects and sends no login or key. A wrong or missing answer is tried three times, a minute apart.
+If it stays wrong, or the checks failed, didn't finish or couldn't be read, you get one Discord message and one comment
+on the issue. The addresses are also opened just before the review, so the message says what was wrong already.
+**Nothing is undone by itself**; the issue's page has the "Undo this change" button. When all is right it is only
+logged, and the page shows the last check of each project.
+
+It looks between jobs, so later during a long one, and only while `run.py` runs (not with `--job`). A deploy that shows
+no check can't be waited for. Earlier merges and `tuner/` or `undo/` pull requests are not looked at.
+
 ## Several repos
 Make one settings file per repo, `repos/<name>.env`, next to `config.env`:
 ```bash

@@ -560,7 +560,9 @@ class MainApproveTest(_MainPipelineTestBase):
     retry_label = ""
 
     def test_approve_creates_merges_and_closes(self):
-        rc = self._run_main()
+        with mock.patch.object(verify.live, "before_review") as looked:
+            rc = self._run_main()
+        looked.assert_called_once_with(self.issue)
 
         self.assertEqual(rc, 0)
         self.assertIsNotNone(self._gh_call("gh", "pr", "create"))
