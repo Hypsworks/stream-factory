@@ -24,6 +24,7 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 import lib
+import live
 import plan
 import run
 
@@ -201,6 +202,22 @@ def plan_note(written: dict | None) -> str:
     return f'<p><small>The plan, written {clock(written["ts"])}:</small></p><pre>{escape(written["text"])}</pre>' if written else ""
 
 
+def live_part(repos: dict[str, dict]) -> str:
+    """When each project's live site was last looked at, for those with LIVE_URLS."""
+    rows = []
+    for name, target in repos.items():
+        urls, bad = live.addresses(target["env"]["HARNESS_REPO_CONFIG"])
+        if not urls and not bad:
+            continue
+        state = live.read(target["cwd"] / ".harness" / "live.json")
+        last = state.get("last")
+        result = ("All right" if last["ok"] else f"Wrong: {last['text']}") if last else "Not checked yet"
+        result += " Waiting after a newer merge." if state.get("pending") else ""
+        result += f" Not usable in LIVE_URLS: {' '.join(bad)}" if bad else ""
+        rows.append([escape(name), clock(last["at"]) if last else "-", escape(result)])
+    return f'<h2>Live sites</h2>{table(["Repo", "Last checked", "Result"], rows)}' if rows else ""
+
+
 def page() -> str:
     config = lib.load_config(lib.CONFIG_FILE)
     repos = {Path(t["env"]["HARNESS_REPO_CONFIG"]).stem: t for t in run.repo_targets()}
@@ -252,7 +269,7 @@ def page() -> str:
 <h2>Working on</h2>{now}
 <h2>Waiting for you</h2>{table(["Repo", "Issue", "What", "Risk"], you, "Nothing.")}
 <h2>In the queue</h2>{table(["Repo", "Issue", "When", "Risk"], queue, "Empty.")}
-<h2>Results</h2>
+{live_part(repos)}<h2>Results</h2>
 {tiles([(str(sum(job["merged"] for job in done)), "changes merged"), (str(len(finished)), "jobs approved by the reviewer"), (share, "of those right the first time"),
         (str(sum(j["builds"] for j in done)), "builds"), (str(sum(j["rejected"] for j in done)), "sent back by the reviewer"), (str(sum(j["by_person"] for j in done)), "redone after an approval")])}
 <h2>Token usage</h2>

@@ -91,7 +91,7 @@ def get_sent_back_feedback(issue) -> str:
     except json.JSONDecodeError:
         return ""
     # Same rule as above: only this account, because anyone can comment on a public repo.
-    own_notes = (lib.LESSON_HEADING, lib.NUMBERS_HEADING, lib.PLAN_HEADING)  # the factory's, not a person's words
+    own_notes = (lib.LESSON_HEADING, lib.NUMBERS_HEADING, lib.PLAN_HEADING, lib.LIVE_HEADING)  # the factory's, not a person's words
     ours = [c["body"] for c in comments if c.get("viewerDidAuthor") and not c["body"].startswith(own_notes)]
     handed = [i for i, body in enumerate(ours) if body.startswith((lib.READY_NOTE, lib.STOP_NOTE))]
     if not handed:
