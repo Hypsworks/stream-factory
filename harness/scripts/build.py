@@ -116,6 +116,16 @@ def _back_to_main(issue) -> None:
     lib.run(["git", "checkout", "main"])
 
 
+def _throw_away(branch: str) -> None:
+    """Every change, and the branch here and on origin. sync_main made sure nothing
+    was unsaved before the Builder started; ignored files (.harness/) stay."""
+    lib.run(["git", "reset", "-q", "--hard"])
+    lib.run(["git", "clean", "-qfd"])
+    lib.run(["git", "checkout", "main"])
+    lib.run(["git", "branch", "-q", "-D", branch])
+    lib.run(["git", "push", "origin", "--delete", branch])  # fails harmlessly when it was never pushed
+
+
 def main() -> int:
     issue = sys.argv[1]
     config = lib.load_config(Path(__file__).parent.parent / "config.env")
@@ -135,7 +145,10 @@ def main() -> int:
 
     # A person's words don't tell: they can answer a stop from before the Builder ever ran.
     ran = ("build_complete", "build_infra_failure", "build_push_failed")
-    again = retry > 0 or any(e.get("event") in ran for e in lib.issue_events(issue))
+    events = lib.issue_events(issue)
+    again = retry > 0 or any(e.get("event") in ran for e in events)
+    # Stopped for a person, and nothing built since: what was there before is not continued.
+    fresh = [e["event"] for e in events if e.get("event") in (*ran, "build_needs_person")][-1:] == ["build_needs_person"]
     model = config.get("RETRY_MODEL", "") if again else ""  # "" is CLAUDE_MODEL
 
     session = ""
@@ -148,7 +161,9 @@ def main() -> int:
 
     switch = ["git", "checkout", "-B", branch, "main"]
     resume = False
-    if retry > 0 or prior_feedback:
+    if fresh:
+        lib.run(["git", "push", "origin", "--delete", branch])  # in case it could not be deleted then
+    elif retry > 0 or prior_feedback:
         if _exists(f"refs/heads/{branch}"):
             switch, resume = ["git", "checkout", branch], True
         elif _exists(f"refs/remotes/origin/{branch}"):
@@ -227,6 +242,16 @@ def main() -> int:
         lib.set_state_label(issue, "ready")
         _back_to_main(issue)
         print("BUILD PAUSED: usage limit reached, issue is back in the queue")
+        return 1
+
+    # Not a rejection and no used try. What it wrote is only shown, in a code block.
+    if planned.needs is not None:
+        lib.log_event("build_needs_person", issue, {"branch": branch, "detail": planned.needs})
+        _throw_away(branch)
+        lib.ask_person(issue, "The Builder can't finish this without a person, so no changes were kept. "
+                       "First do what it says is needed, below. Then add the `state:ready` label to start again.",
+                       planned.needs.replace("```", "'''") or "It did not say what is needed.")
+        print("BUILD STOPPED: the Builder needs a person")
         return 1
 
     # A crashed/errored claude invocation or one that made no commits at all

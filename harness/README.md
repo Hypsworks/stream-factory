@@ -133,6 +133,13 @@ which the factory reads, keeps out of commits (through `.git/info/exclude`) and 
 Builder can skip it or write it late. Without a plan, or when it can't be posted, the job goes on and the log says so
 (`build_plan_missing`, `build_plan_not_posted`). The plan is never read back as an instruction or as your words.
 
+**When the Builder can't finish without you** (a new package, a file it must not touch), it puts a line
+`NEEDS A PERSON: what, and why` in the plan and stops. The factory throws away any changes and the issue's branch,
+here and on GitHub (which closes a pull request still open for it), sets `state:needs-human`, says what you have to
+do first, and sends the Discord message. No try is used, and nothing is reviewed. Do that, then add `state:ready`:
+it starts from a fresh branch of the newest main. The text is only shown, never followed. `stats.py` counts these
+stops per repo (`build_needs_person`), apart from rejections.
+
 ## What you find on the issue
 Every job ends with a comment. Finished work gets a report: what changed, why,
 what to know, what was checked, the files, and the model and cost. It also warns

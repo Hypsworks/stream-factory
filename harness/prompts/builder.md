@@ -20,6 +20,13 @@ you will do, then one line `Files: path, path` naming every file the whole chang
 will touch, then what could go wrong or is unclear.{{#AGAIN}} This work is being done
 again, so also say what you do differently this time.{{/AGAIN}}
 Do not wait for an answer. Never commit or delete that file; the factory removes it.
+
+If the request can't be done within what you are allowed to change (for example it
+needs a new package, or a file you must not touch), make the first line of the plan
+`NEEDS A PERSON: what a person has to do first, and why`, and stop there: change
+nothing. All your changes are thrown away when that line is there. Use it only for
+that, never because the work is hard or you are unsure; otherwise leave it out. If
+you only find this out later, add the line to the plan then and stop.
 {{#COMBINED}}
 The newest main is now merged into your branch, so you can see the problem here.
 {{/COMBINED}}{{#CONFLICTS}}

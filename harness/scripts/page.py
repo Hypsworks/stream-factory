@@ -41,6 +41,7 @@ DONE = ("verify_awaiting_merge", "verify_approve")
 EVENTS = {"build_complete": "Built", "verify_awaiting_merge": "Approved, waits for a person", "verify_approve": "Approved and merged",
           "verify_reject_retry": "Sent back by the reviewer", "verify_reject_final": "Gave up after the last try",
           "verify_reject_gate": "Stopped by a safety check", "verify_error": "Review failed", "build_infra_failure": "Build failed",
+          "build_needs_person": "The Builder needs a person",
           "build_push_failed": "Could not push", "closed_by_person": "Merged or closed by a person", "triage_complete": "Sorted",
           "usage_limit_pause": "Paused: Claude usage limit", "halt": "Factory stopped"}
 
